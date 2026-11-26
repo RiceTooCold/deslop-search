@@ -4,7 +4,7 @@ FA and GA: every candidate (no sampling to justify). B and C: N random articles 
 dataset; they are only distractors and fetching all ~1M is infeasible. --trial N caps every class at N.
 Resumable: data/manifest.parquet keeps status per page; rerun continues where it stopped.
 """
-import argparse, json, os, random, re, time  # noqa: E401
+import argparse, json, os, random, re, subprocess, time  # noqa: E401
 from collections import Counter
 from pathlib import Path
 
@@ -165,6 +165,46 @@ def fetch(m):
         if n % 25 == 0 or n == len(todo):
             save_manifest(m)
             print(f"fetched {n}/{len(todo)}", m.status.value_counts().to_dict(), flush=True)
+
+
+# ---- WikiProject banner names (used by sections.py) ----
+SHELLS = {"wikiproject banner shell", "wikiprojectbannershell", "wpbs", "wikiproject banners", "wpb",
+          "banner shell", "wikiprojectbanners", "wikiproject banner holder", "bannershell", "wpbannershell"}
+
+
+def fetcher_running():
+    return subprocess.run(["pgrep", "-f", r"deslop\.corpus\.(fetch|topup_bc)"], capture_output=True).returncode == 0
+
+
+def resolve_banners(names, cache_path, offline):
+    """Talk-page banner template name -> canonical WikiProject name ('' if not a WikiProject banner).
+    Follows Template: redirects, 50 titles per request; results cached in cache_path. offline (or a fetcher
+    still running: requests stay serial) uses only the cache plus names that already start with "WikiProject"."""
+    cache = json.load(open(cache_path)) if cache_path.exists() else {}
+    todo = sorted(set(names) - set(cache))
+    if todo and not offline and fetcher_running():
+        print("a fetcher is running: not calling the API (serial requests only); using cache + name rule")
+        offline = True
+    if todo and not offline:
+        for i in range(0, len(todo), 50):
+            batch = todo[i:i + 50]
+            q = api(redirects=1, titles="|".join("Template:" + n for n in batch))["query"]
+            # follow each requested title forward (several redirects can share one target, so never map backwards)
+            fwd = {x["from"]: x["to"] for key in ("normalized", "redirects") for x in q.get(key, [])}
+            exists = {p["title"] for p in q.get("pages", []) if "missing" not in p and "invalid" not in p}
+            for n in batch:
+                t, hops = "Template:" + n, 0
+                while t in fwd and hops < 5:
+                    t, hops = fwd[t], hops + 1
+                c = (t if t in exists else "").removeprefix("Template:")
+                ok = c.lower().startswith("wikiproject ") and c.lower() not in SHELLS
+                cache[n] = c.removeprefix("WikiProject ").strip() if ok else ""
+            if (i // 50) % 20 == 0:
+                save_json(cache, cache_path)
+                print(f"banners resolved {min(i + 50, len(todo))}/{len(todo)}", flush=True)
+        save_json(cache, cache_path)
+    fallback = lambda n: n[len("WikiProject "):].strip() if n.lower().startswith("wikiproject ") else ""  # noqa: E731
+    return {n: cache[n] if n in cache else fallback(n) for n in names}
 
 
 if __name__ == "__main__":
