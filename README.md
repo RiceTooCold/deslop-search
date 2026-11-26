@@ -29,4 +29,5 @@ src/deslop/
   eval/      W4：評估程式與 baselines
   rerank/    W5：De-Slop reranker
 adr/         決定紀錄，格式與規則見 adr/template.md
+tests/       uv run pytest
 ```
