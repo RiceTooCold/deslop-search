@@ -6,9 +6,9 @@
 
 ## 決定
 
-以第二層標題（`== X ==`）切出的 section 當一份文件，稱為 passage（IR 裡依文件結構切出的 discourse passage）。第三層以下併入所屬大節；小節標題移出內文，另存一欄給 query 生成用。導言保留成一列（`is_lead`），預設不當文件。文末區塊（References、See also 等）丟棄。
+以第二層標題（`== X ==`）切出的 section 當一份文件，稱為 passage（IR 裡依文件結構切出的 discourse passage）。第三層以下併入所屬大節；小節標題移出內文，另存一欄給 query 生成用。導言保留成一列並標 `is_lead`，要不要當文件由下游決定。文末區塊（References、See also 等）丟棄。
 
-## 理由
+## 理由（2017 資料的前期分析）
 
 - 整篇條目時，長度本身就能預測等級（AUC 0.78），排序會變成「越長越好」；以 passage 為單位、在同長度區間內只剩 0.51。
 - passage 字數中位數約 330–530（依等級），接近 cross-encoder 能讀的長度（約 512 tokens，約 380 字）。
