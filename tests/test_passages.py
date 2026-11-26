@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from deslop.corpus.sections import BACK_MATTER, SECTION_COLUMNS, article_rows, banner_candidates, check_sections, heading_key
+from deslop.corpus.passages import BACK_MATTER, PASSAGE_COLUMNS, article_rows, banner_candidates, check_passages, heading_key
 
 
 def test_article_rows():
@@ -52,15 +52,15 @@ Deep text.
 def _table(rows):
     meta = {"page_id": 12, "art_revid": 1, "title": "A", "stratum": "GA", "grade": "GA", "wikiprojects": ["Film"]}
     d = pd.DataFrame([{"doc_id": f"12_s{r['k']}", **meta, **{k: v for k, v in r.items() if k != "k"}} for r in rows])
-    return d[SECTION_COLUMNS]
+    return d[PASSAGE_COLUMNS]
 
 
-def test_check_sections():
+def test_check_passages():
     d = _table(article_rows("Lead text here.\n== Life ==\nOne.\n=== Later ===\nTwo."))
-    check_sections(d)
+    check_passages(d)
     with pytest.raises(AssertionError):
-        check_sections(d.assign(doc_id="12_s1"))
+        check_passages(d.assign(doc_id="12_s1"))
     with pytest.raises(AssertionError):
-        check_sections(d.assign(is_lead=False))
+        check_passages(d.assign(is_lead=False))
     with pytest.raises(AssertionError):
-        check_sections(d.drop(columns="words"))
+        check_passages(d.drop(columns="words"))

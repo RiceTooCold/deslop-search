@@ -1,8 +1,8 @@
-"""Section table from the fetched 2022 snapshot: one row per level-2 section (plus the lead), normalized plain text.
-Run: uv run python -m deslop.corpus.sections [data_dir] [--offline]   (default data/) -> <data_dir>/sections.parquet
+"""Passage table from the fetched 2022 snapshot: one passage per level-2 section (plus the lead), normalized plain text.
+Run: uv run python -m deslop.corpus.passages [data_dir] [--offline]   (default data/) -> <data_dir>/passages.parquet
 - status == ok articles only; level 3+ headings merged into their level-2 section, their titles moved to
   subsection_titles with the character offset in `text` where each subsection starts.
-- back-matter sections (BACK_MATTER) dropped; sections whose text is empty after normalization dropped.
+- back-matter sections (BACK_MATTER) dropped; passages whose text is empty after normalization dropped.
 - doc_id = {page_id}_s{k}: k = position among the article's level-2 sections (lead = 0, dropped ones still
   counted), so ids stay stable if the drop list changes.
 - wikiprojects: banner templates on the talk page, resolved to their canonical WikiProject name through the API
@@ -119,14 +119,14 @@ def banner_candidates(talk):
 
 
 # ---- the table downstream modules read ----
-SECTION_COLUMNS = ["doc_id", "page_id", "art_revid", "title", "section_title", "subsection_titles",
+PASSAGE_COLUMNS = ["doc_id", "page_id", "art_revid", "title", "section_title", "subsection_titles",
                    "subsection_offsets", "stratum", "grade", "wikiprojects", "text", "words", "is_lead", "list_like",
                    "residual_markup"]
 
 
-def check_sections(d):
-    """Raise AssertionError if d is not a valid section table (as read from sections.parquet)."""
-    assert list(d.columns) == SECTION_COLUMNS, list(d.columns)
+def check_passages(d):
+    """Raise AssertionError if d is not a valid passage table (as read from passages.parquet)."""
+    assert list(d.columns) == PASSAGE_COLUMNS, list(d.columns)
     assert d.doc_id.is_unique, d[d.doc_id.duplicated(keep=False)].doc_id.head()
     k = d.doc_id.str.extract(r"^(\d+)_s(\d+)$")
     assert k.notna().all().all() and (k[0].astype("int64") == d.page_id).all(), "doc_id is not {page_id}_s{k}"
@@ -165,19 +165,19 @@ def main(data, offline):
             rows.append({"doc_id": f"{page_id}_s{s['k']}", "page_id": page_id, "art_revid": int(r.art_revid),
                          "title": r.title, "stratum": r.stratum, "grade": r.grade, "wikiprojects": wps,
                          **{k: v for k, v in s.items() if k != "k"}})
-    d = pd.DataFrame(rows)[SECTION_COLUMNS]
-    check_sections(d)
-    out = data / "sections.parquet"
+    d = pd.DataFrame(rows)[PASSAGE_COLUMNS]
+    check_passages(d)
+    out = data / "passages.parquet"
     d.to_parquet(out)
     kept = heads[~heads.index.isin(BACK_MATTER)]
     print("most common kept level-2 headings:", kept.head(40).to_dict())
     print("dropped back-matter headings:", heads[heads.index.isin(BACK_MATTER)].to_dict())
-    print(f"{len(d)} sections from {d.page_id.nunique()} articles; leads {d.is_lead.sum()}; "
+    print(f"{len(d)} passages from {d.page_id.nunique()} articles; leads {d.is_lead.sum()}; "
           f"list_like {d.list_like.mean():.1%}; no wikiproject {(d.wikiprojects.str.len() == 0).mean():.1%}")
-    print(f"residual markup: {(d.residual_markup > 0).mean():.2%} of sections "
+    print(f"residual markup: {(d.residual_markup > 0).mean():.2%} of passages "
           f"({(d[~d.is_lead].residual_markup > 0).mean():.2%} non-lead, "
           f"{(d[d.words >= 150].residual_markup > 0).mean():.2%} of >=150 words)")
-    print(d.groupby("grade").agg(sections=("doc_id", "size"), median_words=("words", "median")).to_string())
+    print(d.groupby("grade").agg(passages=("doc_id", "size"), median_words=("words", "median")).to_string())
     print("saved", out, f"{out.stat().st_size / 1e6:.1f} MB")
 
 
