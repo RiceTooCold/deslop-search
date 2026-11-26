@@ -19,7 +19,7 @@ uv sync
 uv add <package>   # pyproject.toml 和 uv.lock 一起 commit
 ```
 
-語料從 Drive 的 `corpus/` 下載，整個資料夾放到 `data/corpus/`；欄位與來源見裡面的 `DATA_README.md`。
+語料從 Drive 的 `corpus/` 下載，整個資料夾放到 `data/corpus/`；欄位與來源見裡面的 `README.md`。
 
 ## 結構
 
