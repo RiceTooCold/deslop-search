@@ -1,7 +1,7 @@
 # 0006 排序結果用 TREC run 格式，doc_id 沿用 W1 的 passage id
 
-- 狀態：已接受（2026-12-02）
-- 決定者：@RiceTooCold（W4 內；格式影響 W5）
+- 狀態：提議中（2026-12-02）
+- 決定者：@RiceTooCold（W4 提議；格式影響 W5，W5 有負責人後確認）
 - 相關：0002、0005、#6
 
 ## 決定
@@ -15,7 +15,7 @@
   - `run_name`：排序器與設定，例如 `bm25`、`bm25-ce`。只用小寫英數字和 `-`，整個檔案相同，檔名用 `<run_name>.run`。
 - 每題輸出前 100 名。
 - 檔案裡出現的題目就是評估的題目：只跑前 N 題時，分數是這 N 題的平均。
-- 評估：`uv run python -m deslop.eval.evaluate <run> <qrels>`，輸出 nDCG@10、MRR@10、Recall@100 的各題平均。
+- 評估：`uv run python -m deslop.eval.evaluate <run> <qrels> [versions]`，輸出 nDCG@10、MRR@10、Recall@100 的各題平均；給了版本表時另加品質指標（0007）。
 
 ## 理由
 
@@ -27,4 +27,4 @@
 
 - trec_eval 和 ir_measures 依 `score` 排序，不看 `rank`；兩者不一致時以 `score` 為準。同分時的順序由工具決定，排序器最好不要輸出同分。
 - 排序器要對每一題都輸出結果。某題一筆都沒有，那題就不會算進平均。
-- 待定：slop 版本的 doc_id 怎麼編，由 W3 決定。qrels 也要加上 slop 版本（0005：沿用原文的相關度），否則評估時 slop 版本一律算不相關。
+- 待定：slop 版本的 doc_id 怎麼編，由 W3 決定；版本與原文的對應見 0007。
