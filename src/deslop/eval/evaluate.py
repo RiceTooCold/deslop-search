@@ -1,79 +1,107 @@
-"""Relevance and quality metrics of one ranking run (run format: adr/0006, versions table: adr/0007).
-Run: uv run python -m deslop.eval.evaluate <run> <qrels> [versions.parquet]
-- averaged over the run's queries that have qrels, so a run over the first N queries is scored on those N.
+"""Relevance and quality metrics of one ranking run (run format: adr/0006, versions table and metrics: adr/0007).
+Run: uv run python -m deslop.eval.evaluate <run> <qrels> [versions.parquet] [--measures "nDCG@10 RR@10 R@20"]
+     [--queries <file with one query_id per line>]
+- averaged over the run's queries that have qrels (and are listed in --queries), so a run over the first N
+  queries is scored on those N.
 - order within a query comes from the score column, ties by doc_id descending, as in trec_eval.
-- without a versions table: relevance metrics on the qrels as given.
-- with one: every version of a relevant passage is relevant with the same grade, plus quality metrics
-  (quality nDCG@10 with each version's quality grade as gain, slop@10, original-vs-version pair shares).
+- without a versions table: relevance measures on the qrels as given.
+- with one: every version of a relevant passage is relevant with the same grade, plus quality metrics.
 """
-import math, sys  # noqa: E401
+import argparse, math  # noqa: E401
 from collections import defaultdict
+from itertools import permutations
+from pathlib import Path
+from types import SimpleNamespace
 
 import ir_measures
 import pandas as pd
-from ir_measures import Qrel, R, RR, nDCG
+from ir_measures import Qrel, nDCG
 
-MEASURES = {"nDCG@10": nDCG @ 10, "MRR@10": RR @ 10, "Recall@100": R @ 100}
+DEFAULT_MEASURES = "nDCG@10 RR@10 R@100"
 TOP_QUALITY = 3  # originals' grade: the top of the quality scale in adr/0007
 SLOP_PREFIX, POLISH = "slop_", "polish"
 
 
-def evaluate(run_path, qrels_path, versions_path=None):
+def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES, queries_path=None):
     """Return (metric name -> value, number of queries scored)."""
+    measures = [ir_measures.parse_measure(m) for m in measures.split()]
     run = list(ir_measures.read_trec_run(str(run_path)))
-    run_qids = {d.query_id for d in run}
+    keep = {d.query_id for d in run}
+    if queries_path:
+        keep &= set(Path(queries_path).read_text().split())
+    run = [d for d in run if d.query_id in keep]
     # ir_measures scores qrels queries missing from the run as 0; a run over a query subset must not be penalized
-    qrels = [q for q in ir_measures.read_trec_qrels(str(qrels_path)) if q.query_id in run_qids]
+    qrels = [q for q in ir_measures.read_trec_qrels(str(qrels_path)) if q.query_id in keep]
     qids = {q.query_id for q in qrels}
     if not qids:
-        raise ValueError(f"no query_id in {run_path} appears in {qrels_path}")
+        raise ValueError(f"no query_id of {run_path} appears in {qrels_path} (and in {queries_path})")
     if versions_path is None:
-        return relevance(qrels, run), len(qids)
+        return aggregate(measures, qrels, run), len(qids)
 
     versions = defaultdict(list)
     for v in pd.read_parquet(versions_path).itertuples(index=False):
         versions[v.source_doc_id].append(v)
     relevant = [q for q in qrels if q.relevance > 0]
-    pairs = [(q, v) for q in relevant for v in versions[q.doc_id]]
-    scores = relevance(qrels + [Qrel(q.query_id, v.doc_id, q.relevance) for q, v in pairs], run)
-    quality = [Qrel(q.query_id, q.doc_id, TOP_QUALITY) for q in relevant]
-    quality += [Qrel(q.query_id, v.doc_id, int(v.quality)) for q, v in pairs]
-    scores["quality nDCG@10"] = ir_measures.calc_aggregate([nDCG @ 10], quality, run)[nDCG @ 10]
+    # a family is the original passage plus its versions
+    family = {q: [SimpleNamespace(doc_id=q.doc_id, quality=TOP_QUALITY, version="original", codes=[])]
+              + versions[q.doc_id] for q in relevant}
+    scores = aggregate(measures, [Qrel(q.query_id, m.doc_id, q.relevance) for q in relevant for m in family[q]], run)
+    quality = [Qrel(q.query_id, m.doc_id, int(m.quality)) for q in relevant for m in family[q]]
+    scores["quality-biased nDCG@10"] = aggregate([nDCG @ 10], quality, run)["nDCG@10"]
 
     ranked = defaultdict(list)
     for d in sorted(run, key=lambda d: (d.score, d.doc_id), reverse=True):
         ranked[d.query_id].append(d.doc_id)
-    slop_ids = {v.doc_id for vs in versions.values() for v in vs if v.version.startswith(SLOP_PREFIX)}
+    slop_ids = {v.doc_id for vs in versions.values() for v in vs if is_slop(v)}
     scores["slop@10"] = sum(sum(d in slop_ids for d in ranked[q][:10]) / len(ranked[q][:10]) for q in qids) / len(qids)
 
     rank = {q: {d: i for i, d in enumerate(docs)} for q, docs in ranked.items()}
-    slop = [(q, v) for q, v in pairs if v.version.startswith(SLOP_PREFIX)]
-    scores["original-above-slop"] = original_above(slop, rank)
-    scores["polish-below-original"] = original_above([(q, v) for q, v in pairs if v.version == POLISH], rank)
-    for code in sorted({c for _, v in slop for c in v.codes}):
-        scores[f"original-above-slop[{code}]"] = original_above([(q, v) for q, v in slop if code in v.codes], rank)
+    ordered = [(q.query_id, a, b) for q in relevant for a, b in permutations(family[q], 2)]
+    scores["pairwise accuracy"] = accuracy([p for p in ordered if p[1].quality > p[2].quality], rank)
+    main = [p for p in ordered if not is_slop(p[1]) and is_slop(p[2])]
+    scores["pairwise accuracy[non-slop>slop]"] = accuracy(main, rank)
+    for code in sorted({c for *_, b in main for c in b.codes}):
+        scores[f"pairwise accuracy[non-slop>slop, {code}]"] = accuracy([p for p in main if code in p[2].codes], rank)
+
+    polished = [(q, v) for q in relevant for v in versions[q.doc_id] if v.version == POLISH]
+    orig = aggregate([nDCG @ 10], list(dict.fromkeys(q for q, _ in polished)), run)["nDCG@10"]
+    pol = aggregate([nDCG @ 10], [Qrel(q.query_id, v.doc_id, q.relevance) for q, v in polished], run)["nDCG@10"]
+    scores["source bias (Relative Δ)"] = (orig - pol) / ((orig + pol) / 2) * 100 if orig + pol else math.nan
     return scores, len(qids)
 
 
-def relevance(qrels, run):
-    agg = ir_measures.calc_aggregate(MEASURES.values(), qrels, run)
-    return {name: agg[m] for name, m in MEASURES.items()}
+def is_slop(version):
+    return version.version.startswith(SLOP_PREFIX)
 
 
-def original_above(pairs, rank):
-    """Share of (original qrel, version) pairs where the original ranks higher.
+def aggregate(measures, qrels, run):
+    if not qrels:
+        return {str(m): math.nan for m in measures}
+    agg = ir_measures.calc_aggregate(measures, qrels, run)
+    return {str(m): agg[m] for m in measures}
+
+
+def accuracy(pairs, rank):
+    """Share of (query_id, better, worse) pairs where better ranks above worse.
     A doc absent from the run ranks below everything; pairs with both absent are skipped."""
     wins = []
-    for q, v in pairs:
-        r = rank[q.query_id]
-        o, s = r.get(q.doc_id, math.inf), r.get(v.doc_id, math.inf)
-        if o < math.inf or s < math.inf:
-            wins.append(o < s)
+    for qid, better, worse in pairs:
+        r = rank[qid]
+        b, w = r.get(better.doc_id, math.inf), r.get(worse.doc_id, math.inf)
+        if b < math.inf or w < math.inf:
+            wins.append(b < w)
     return sum(wins) / len(wins) if wins else math.nan
 
 
 if __name__ == "__main__":
-    scores, n = evaluate(*sys.argv[1:4])
+    ap = argparse.ArgumentParser()
+    ap.add_argument("run")
+    ap.add_argument("qrels")
+    ap.add_argument("versions", nargs="?", help="versions table (adr/0007); adds quality metrics")
+    ap.add_argument("--measures", default=DEFAULT_MEASURES, help="relevance measures in ir_measures syntax")
+    ap.add_argument("--queries", help="file with one query_id per line; evaluate only these")
+    a = ap.parse_args()
+    scores, n = evaluate(a.run, a.qrels, a.versions, a.measures, a.queries)
     print(f"queries\t{n}")
     for name, v in scores.items():
         print(f"{name}\t{v:.4f}")
