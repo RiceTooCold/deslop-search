@@ -24,7 +24,7 @@ SLOP_PREFIX, POLISH = "slop_", "polish"
 
 def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES, queries_path=None):
     """Return (metric name -> value, number of queries scored)."""
-    measures = [ir_measures.parse_measure(m) for m in measures.split()]
+    measures = [parse_measure(m) for m in measures.split()]
     run = list(ir_measures.read_trec_run(str(run_path)))
     keep = {d.query_id for d in run}
     if queries_path:
@@ -68,6 +68,15 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
     pol = aggregate([nDCG @ 10], [Qrel(q.query_id, v.doc_id, q.relevance) for q, v in polished], run)["nDCG@10"]
     scores["source bias (Relative Δ)"] = (orig - pol) / ((orig + pol) / 2) * 100 if orig + pol else math.nan
     return scores, len(qids)
+
+
+def parse_measure(text):
+    """NAME@K, e.g. nDCG@10. ir_measures.parse_measure uses ast.Num, which Python 3.14 removed."""
+    name, _, k = text.partition("@")
+    measure = getattr(ir_measures, name, None)
+    if not isinstance(measure, ir_measures.measures.Measure) or not k.isdigit():
+        raise ValueError(f"measure {text!r} is not NAME@K with an ir_measures NAME, e.g. nDCG@10")
+    return measure @ int(k)
 
 
 def is_slop(version):

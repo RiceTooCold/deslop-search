@@ -44,6 +44,9 @@ def test_no_shared_queries(tmp_path):
 def test_measures_option(tmp_path):
     scores, _ = evaluate(*write(tmp_path, RUN), measures="RR@10 R@1")
     assert scores == pytest.approx({"RR@10": 0.75, "R@1": 0.5})
+    for bad in ("nDCG", "Bogus@10", "nDCG@x"):
+        with pytest.raises(ValueError):
+            evaluate(*write(tmp_path, RUN), measures=bad)
 
 
 def test_queries_option(tmp_path):
