@@ -10,7 +10,7 @@
   - `doc_id`：這個版本的 doc_id。格式由 W3 決定，評估程式只當成字串比對，不能跟 W1 的 passage id 重複。
   - `source_doc_id`：改寫來源，W1 passage 表的 `doc_id`。
   - `version`：版本種類，例如 `polish`、`good`、`slop_light`、`slop_heavy`、`slop_scratch`（名稱是提議）。評估程式只看兩件事：`slop_` 開頭的算 slop，`polish` 算 AI 潤飾版；其他名稱都算非 slop。
-  - `quality`（選填）：整數品質等級，越大越好，尺度由 W3 決定。原文不列在表裡，一律算表中最高的等級。
+  - `quality`：整數品質等級，越大越好，尺度由 W3 決定。原文不列在表裡，一律算表中最高的等級。
   - `codes`：套用的 slop code 列表，不是 slop 的版本留空。
 - 一個「家族」是一篇原文加上它的所有版本。評估程式讀 W2 的 qrels 加上這張表，在記憶體裡導出兩份 qrels，不另外產生檔案：
   - 相關度 qrels：相關原文的整個家族都相關，等級跟原文相同。
@@ -37,4 +37,4 @@
 ## 影響
 
 - W3：請確認欄位和版本名稱的規則；確認後狀態改成已接受。品質等級的尺度和 doc_id 格式由你們決定。
-- 只有 pairwise accuracy 和 quality-biased nDCG@10 需要 `quality`；表裡沒有這欄時，評估程式不輸出這兩項。主要指標、source bias、slop@10 只需要 `version` 和 `codes`。
+- 五個欄位都必填，缺欄位時評估程式直接報錯。

@@ -102,10 +102,6 @@ def test_quality_metrics(tmp_path):
     assert scores["source bias (Relative Δ)"] == pytest.approx((o - p) / ((o + p) / 2) * 100)
 
 
-def test_without_quality_column(tmp_path):
-    scores, _ = evaluate_versions(tmp_path, VERSIONS.drop(columns="quality"))
-    assert "pairwise accuracy" not in scores and "quality-biased nDCG@10" not in scores
-    assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx(3 / 6)
-    assert scores["pairwise accuracy[non-slop>slop, c1]"] == pytest.approx(0.0)
-    assert scores["slop@10"] == pytest.approx((2 / 5 + 1 / 3) / 2)
-    assert "source bias (Relative Δ)" in scores
+def test_versions_table_needs_quality(tmp_path):
+    with pytest.raises(ValueError, match="quality"):
+        evaluate_versions(tmp_path, VERSIONS.drop(columns="quality"))
