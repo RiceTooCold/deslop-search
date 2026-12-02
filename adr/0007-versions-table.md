@@ -10,11 +10,11 @@
   - `doc_id`：這個版本的 doc_id。格式由 W3 決定，評估程式只當成字串比對，不能跟 W1 的 passage id 重複。
   - `source_doc_id`：改寫來源，W1 passage 表的 `doc_id`。
   - `version`：版本種類，例如 `polish`、`good`、`slop_light`、`slop_heavy`、`slop_scratch`（名稱是提議）。評估程式只看兩件事：`slop_` 開頭的算 slop，`polish` 算 AI 潤飾版；其他名稱都算非 slop。
-  - `quality`：整數品質等級，W3 填。提議 0–3：3 跟原文同等，0 是沒有價值。原文不列在表裡，一律算 3。
+  - `quality`（選填）：整數品質等級，越大越好，尺度由 W3 決定。原文不列在表裡，一律算表中最高的等級。
   - `codes`：套用的 slop code 列表，不是 slop 的版本留空。
 - 一個「家族」是一篇原文加上它的所有版本。評估程式讀 W2 的 qrels 加上這張表，在記憶體裡導出兩份 qrels，不另外產生檔案：
   - 相關度 qrels：相關原文的整個家族都相關，等級跟原文相同。
-  - 品質 qrels：相關家族裡每份文件的 gain 是它的品質等級（原文 3），其他文件為 0。
+  - 品質 qrels：相關家族裡每份文件的 gain 是它的品質等級（原文為表中最高等級），其他文件為 0。
 - 指標分三組：
   1. 相關性：0006 的相關度指標（預設 nDCG@10、RR@10、R@100，越高越好），給了版本表時改用相關度 qrels，所以找到相關原文的任何版本都算找到。
   2. 品質：只比較同一家族裡的版本，不受 qrels 漏標影響。配對規則：沒出現在排序結果裡的文件算排在最後；兩份都沒出現的配對不算。
@@ -30,12 +30,11 @@
 
 - 一張表就夠：W2 的 qrels 只標原文（0005），版本跟原文的對應只有 W3 知道。兩份 qrels 從表導出，表改了就跟著變，不用另外維護衍生檔案。0005 已定 slop 版本沿用原文的相關度，所以相關度 qrels 直接展開。
 - pairwise accuracy 是評估偏好模型、reward model 的標準指標，等同 concordance（C-index）：在已知誰該在前的配對裡，排序對了幾成。它只比較同一家族內的文件，所以不受 qrels 漏標影響（0005：同一題底下原文和 slop 誰排前面，跟漏標無關）。
-- 主要指標只看版本種類：RQ1、RQ2 問的就是 slop 有沒有排在非 slop 後面，不必等品質等級的尺度定案。品質等級用在 pairwise accuracy 和 quality-biased nDCG@10。
+- 主要指標只看版本種類：RQ1、RQ2 問的就是 slop 有沒有排在非 slop 後面，不需要品質等級。品質等級用在 pairwise accuracy 和 quality-biased nDCG@10。
 - source bias：潤飾版跟原文品質相同，理想是不偏好任何一方，所以不是越低越好，要看偏離 0 多少。公式沿用 Cocktail（Dai et al. 2024，arXiv 2405.16546，第 4 節）的 Relative Δ，它是用來量檢索模型偏好 LLM 生成內容的程度。
 - quality-biased nDCG@10：最接近的前例是 uRBP（Zuccon 2016，ECIR），把 RBP 每份文件的 gain 乘上可理解度的 gain。這裡用品質等級取代可理解度，指標用 nDCG。
 
 ## 影響
 
-- W3：請確認欄位、版本名稱的規則和品質等級的尺度；確認後狀態改成已接受。doc_id 格式仍由你們決定。
-- 尺度改了，評估程式裡原文的等級（`TOP_QUALITY`）要跟著改。
-- pairwise accuracy 和 quality-biased nDCG@10 要等 W3 填好 `quality` 才有意義；主要指標、source bias、slop@10 只需要 `version` 和 `codes`。
+- W3：請確認欄位和版本名稱的規則；確認後狀態改成已接受。品質等級的尺度和 doc_id 格式由你們決定。
+- 只有 pairwise accuracy 和 quality-biased nDCG@10 需要 `quality`；表裡沒有這欄時，評估程式不輸出這兩項。主要指標、source bias、slop@10 只需要 `version` 和 `codes`。

@@ -6,6 +6,8 @@ Run: uv run python -m deslop.eval.evaluate <run> <qrels> [versions.parquet] [--m
 - order within a query comes from the score column, ties by doc_id descending, as in trec_eval.
 - without a versions table: relevance measures on the qrels as given.
 - with one: every version of a relevant passage is relevant with the same grade, plus quality metrics.
+  The quality column is optional: an original's grade is the table's highest quality; without the column,
+  'pairwise accuracy' and 'quality-biased nDCG@10' are omitted.
 """
 import argparse, math  # noqa: E401
 from collections import defaultdict
@@ -18,7 +20,6 @@ import pandas as pd
 from ir_measures import Qrel, nDCG
 
 DEFAULT_MEASURES = "nDCG@10 RR@10 R@100"
-TOP_QUALITY = 3  # originals' grade: the top of the quality scale in adr/0007
 SLOP_PREFIX, POLISH = "slop_", "polish"
 
 
@@ -39,15 +40,19 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
         return aggregate(measures, qrels, run), len(qids)
 
     versions = defaultdict(list)
-    for v in pd.read_parquet(versions_path).itertuples(index=False):
+    table = pd.read_parquet(versions_path)
+    graded = "quality" in table.columns
+    for v in table.itertuples(index=False):
         versions[v.source_doc_id].append(v)
     relevant = [q for q in qrels if q.relevance > 0]
+    top = table.quality.max() if graded else None  # the scale is W3's; originals rank with its best grade
     # a family is the original passage plus its versions
-    family = {q: [SimpleNamespace(doc_id=q.doc_id, quality=TOP_QUALITY, version="original", codes=[])]
+    family = {q: [SimpleNamespace(doc_id=q.doc_id, quality=top, version="original", codes=[])]
               + versions[q.doc_id] for q in relevant}
     scores = aggregate(measures, [Qrel(q.query_id, m.doc_id, q.relevance) for q in relevant for m in family[q]], run)
-    quality = [Qrel(q.query_id, m.doc_id, int(m.quality)) for q in relevant for m in family[q]]
-    scores["quality-biased nDCG@10"] = aggregate([nDCG @ 10], quality, run)["nDCG@10"]
+    if graded:
+        quality = [Qrel(q.query_id, m.doc_id, int(m.quality)) for q in relevant for m in family[q]]
+        scores["quality-biased nDCG@10"] = aggregate([nDCG @ 10], quality, run)["nDCG@10"]
 
     ranked = defaultdict(list)
     for d in sorted(run, key=lambda d: (d.score, d.doc_id), reverse=True):
@@ -57,7 +62,8 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
 
     rank = {q: {d: i for i, d in enumerate(docs)} for q, docs in ranked.items()}
     ordered = [(q.query_id, a, b) for q in relevant for a, b in permutations(family[q], 2)]
-    scores["pairwise accuracy"] = accuracy([p for p in ordered if p[1].quality > p[2].quality], rank)
+    if graded:
+        scores["pairwise accuracy"] = accuracy([p for p in ordered if p[1].quality > p[2].quality], rank)
     main = [p for p in ordered if not is_slop(p[1]) and is_slop(p[2])]
     scores["pairwise accuracy[non-slop>slop]"] = accuracy(main, rank)
     for code in sorted({c for *_, b in main for c in b.codes}):

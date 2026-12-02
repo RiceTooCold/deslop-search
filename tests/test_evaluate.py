@@ -56,18 +56,16 @@ def test_queries_option(tmp_path):
     assert scores["RR@10"] == pytest.approx(0.5)
 
 
-def test_quality_metrics(tmp_path):
-    versions = pd.DataFrame([
-        ("a_p", "a", "polish", 3, []),
-        ("a_g", "a", "good", 3, []),
-        ("a_s1", "a", "slop_light", 2, ["c1"]),
-        ("a_s2", "a", "slop_heavy", 0, ["c2"]),
-        ("b_s1", "b", "slop_light", 1, ["c2"]),
-        ("x_s1", "x", "slop_light", 1, ["c1"]),  # version of a passage no query asks for
-    ], columns=["doc_id", "source_doc_id", "version", "quality", "codes"])
-    versions.to_parquet(tmp_path / "versions.parquet")
-    # q1: a_s1 > a > a_p > x_s1 > a_g, a_s2 absent. q2: b and b_s1 both absent.
-    run = """q1 Q0 a_s1 1 5 x
+VERSIONS = pd.DataFrame([
+    ("a_p", "a", "polish", 5, []),
+    ("a_g", "a", "good", 5, []),
+    ("a_s1", "a", "slop_light", 4, ["c1"]),
+    ("a_s2", "a", "slop_heavy", 0, ["c2"]),
+    ("b_s1", "b", "slop_light", 1, ["c2"]),
+    ("x_s1", "x", "slop_light", 1, ["c1"]),  # version of a passage no query asks for
+], columns=["doc_id", "source_doc_id", "version", "quality", "codes"])
+# q1: a_s1 > a > a_p > x_s1 > a_g, a_s2 absent. q2: b and b_s1 both absent.
+VERSIONS_RUN = """q1 Q0 a_s1 1 5 x
 q1 Q0 a 2 4 x
 q1 Q0 a_p 3 3 x
 q1 Q0 x_s1 4 2 x
@@ -76,17 +74,25 @@ q2 Q0 x_s1 1 3 x
 q2 Q0 y 2 2 x
 q2 Q0 z 3 1 x
 """
-    scores, n = evaluate(*write(tmp_path, run, "q1 0 a 1\nq2 0 b 1\n"), tmp_path / "versions.parquet")
+
+
+def evaluate_versions(tmp_path, versions):
+    versions.to_parquet(tmp_path / "versions.parquet")
+    return evaluate(*write(tmp_path, VERSIONS_RUN, "q1 0 a 1\nq2 0 b 1\n"), tmp_path / "versions.parquet")
+
+
+def test_quality_metrics(tmp_path):
+    scores, n = evaluate_versions(tmp_path, VERSIONS)
     assert n == 2
     # relevance: all 5 docs of family a are relevant to q1; 4 retrieved, the top one relevant
     assert scores["RR@10"] == pytest.approx(0.5)
     assert scores["R@100"] == pytest.approx(4 / 5 / 2)
-    # quality gains for q1 in run order: 2, 3, 3, 0, 3 (a_s2 = 0 absent); q2 finds nothing
-    dcg = 2 + 3 / math.log2(3) + 3 / 2 + 3 / math.log2(6)
-    idcg = 3 + 3 / math.log2(3) + 3 / 2 + 2 / math.log2(5)
+    # originals get the table's top grade, 5. q1 gains in run order: 4, 5, 5, 0, 5 (a_s2 = 0 absent); q2 finds nothing
+    dcg = 4 + 5 / math.log2(3) + 5 / 2 + 5 / math.log2(6)
+    idcg = 5 + 5 / math.log2(3) + 5 / 2 + 4 / math.log2(5)
     assert scores["quality-biased nDCG@10"] == pytest.approx(dcg / idcg / 2)
     assert scores["slop@10"] == pytest.approx((2 / 5 + 1 / 3) / 2)
-    # grade-3 docs a, a_p, a_g all lose to a_s1 and beat the absent a_s2; a_s1 beats a_s2; (b, b_s1) both absent
+    # grade-5 docs a, a_p, a_g all lose to a_s1 and beat the absent a_s2; a_s1 beats a_s2; (b, b_s1) both absent
     assert scores["pairwise accuracy"] == pytest.approx(4 / 7)
     assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx(3 / 6)
     assert scores["pairwise accuracy[non-slop>slop, c1]"] == pytest.approx(0.0)
@@ -94,3 +100,12 @@ q2 Q0 z 3 1 x
     # only q1 has a polish version: original at rank 2, polish at rank 3
     o, p = 1 / math.log2(3), 1 / math.log2(4)
     assert scores["source bias (Relative Δ)"] == pytest.approx((o - p) / ((o + p) / 2) * 100)
+
+
+def test_without_quality_column(tmp_path):
+    scores, _ = evaluate_versions(tmp_path, VERSIONS.drop(columns="quality"))
+    assert "pairwise accuracy" not in scores and "quality-biased nDCG@10" not in scores
+    assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx(3 / 6)
+    assert scores["pairwise accuracy[non-slop>slop, c1]"] == pytest.approx(0.0)
+    assert scores["slop@10"] == pytest.approx((2 / 5 + 1 / 3) / 2)
+    assert "source bias (Relative Δ)" in scores
