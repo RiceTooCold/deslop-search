@@ -15,7 +15,7 @@
 | cross-encoder | `cross-encoder/ms-marco-MiniLM-L6-v2` | 重排，pointwise |
 | LLM reranker | `Qwen/Qwen3-Reranker-0.6B` | 重排，pointwise |
 | 提示式 LLM，一般版 | `gpt-6-luna`，只問相關性 | 重排，listwise（RankGPT 式） |
-| 提示式 LLM，品質版 | `gpt-6-luna`、`gpt-6.2-sol`，要求同時看品質 | 重排，listwise |
+| 提示式 LLM，品質版 | `gpt-6-luna`，要求同時看品質 | 重排，listwise |
 
 品質訊號，只看段落本身、不看 query：
 
@@ -37,7 +37,7 @@
 ## 理由
 
 - 每類一個代表：RQ1 問的是現有排序器看不看得出 slop，要涵蓋各類，不用追最強。Contriever、MiniLM 跟 Cocktail（Dai et al. 2024，研究檢索器偏好 LLM 文字）用的相同，結果可以對照文獻；E5、Qwen3-Reranker 是較新的模型。
-- 提示式 LLM 的一般版和品質版用同一個模型，只差 prompt，兩者的差距就只來自品質提示。品質版不是上限，W5 有機會贏，它是「直接叫 LLM 看品質」的參考點：Luna 便宜，Sol 較強。
+- 提示式 LLM 的一般版和品質版用同一個模型，只差 prompt，兩者的差距就只來自品質提示。品質版不是上限，W5 有機會贏，它是「直接叫 LLM 看品質」的參考點。只用 Luna：換成更強的 LLM 會不會更好不在這次範圍，需要時再補。
 - pointwise 和 listwise 都有：pointwise 給每段一個分數，W5 的分數融合要用；listwise 會把原文和 slop 版並排看。
 - 三個品質訊號代表三種觀點：寫作品質、AI 偵測、IR 系統既有的品質過濾。AI 偵測器可能把 AI 潤飾版也判成差的，source bias（0007）會顯示這一點。
 - 重排 20 名：LLM reranker 重排 100 名太貴、太慢；主要指標是 nDCG@10，20 名夠用。
