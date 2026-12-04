@@ -1,8 +1,10 @@
 """W3 rewrites: a slop version and an AI-polished version of each source passage, and the dataset that holds them with
 the originals (tables: adr/0010).
-Run: uv run python -m deslop.slop.generate [corpus_dir] [queries_dir] [out_dir] [n]
+Run: uv run python -m deslop.slop.generate [corpus_dir] [queries_dir] [out_dir] [n | query_id file]
      (default data/corpus, data/queries, data/slop, 100); needs ANTHROPIC_API_KEY
-- passages: the source passages of the first n queries (queries.parquet is in random order, so a random sample)
+- passages: the source passages of the first n queries (queries.parquet is in random order, so a random sample), or
+  of the queries listed in a file, one query_id per line (W2's subset_1000_query_ids.txt); a passage that drops out of
+  the list drops out of the tables
 - versions: slop_all (prompts.SLOP_SYSTEM, JSON with the edits it made) and polish (prompts.POLISH_SYSTEM, plain text)
 - a version that fails its checks is requested again, up to ATTEMPTS times in all; each retry shows the model its
   rejected reply and why it was rejected (feedback)
@@ -143,9 +145,15 @@ def prompt_id(kind):
     return hashlib.sha256(key.encode()).hexdigest()[:12]
 
 
-def pick(queries, passages, n):
-    """Source passages of the first n queries, in query order, with their query_id."""
-    q = queries.head(n)[["query_id", "source_doc_id"]]
+def pick(queries, passages, subset):
+    """Source passages of the first subset queries, or of the query_ids in the list subset, in query order, with their
+    query_id."""
+    if isinstance(subset, int):
+        q = queries.head(subset)
+    else:
+        assert set(subset) <= set(queries.query_id), f"unknown query_id: {sorted(set(subset) - set(queries.query_id))[:5]}"
+        q = queries[queries.query_id.isin(subset)]
+    q = q[["query_id", "source_doc_id"]]
     src = q.merge(passages, left_on="source_doc_id", right_on="doc_id", validate="one_to_one")
     assert len(src) == len(q), "a source_doc_id is missing from the passages"
     return src.drop(columns="source_doc_id")
@@ -274,10 +282,10 @@ def report(src, results, d, rs):
         print("  missing", kind, p, results.get((kind, p), {}).get("status", "not requested"))
 
 
-def main(corpus, queries, out, n):
+def main(corpus, queries, out, subset):
     passages = pd.read_parquet(Path(corpus) / "passages.parquet",
                                columns=["doc_id", "title", "section_title", "grade", "text"])
-    src = pick(pd.read_parquet(Path(queries) / "queries.parquet"), passages, n)
+    src = pick(pd.read_parquet(Path(queries) / "queries.parquet"), passages, subset)
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     raw = out / "raw.jsonl"
@@ -301,5 +309,5 @@ def main(corpus, queries, out, n):
 if __name__ == "__main__":
     args = sys.argv[1:]
     defaults = ["data/corpus", "data/queries", "data/slop", "100"]
-    corpus, queries, out, n = args + defaults[len(args):]
-    main(corpus, queries, out, int(n))
+    corpus, queries, out, subset = args + defaults[len(args):]
+    main(corpus, queries, out, int(subset) if subset.isdigit() else Path(subset).read_text().split())

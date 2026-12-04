@@ -139,6 +139,20 @@ def test_pick_follows_query_order():
     queries = pd.DataFrame({"query_id": ["q0", "q1", "q2"], "source_doc_id": ["3_s1", "1_s1", "2_s1"]})
     src = pick(queries, passages, 2)
     assert src.doc_id.tolist() == ["3_s1", "1_s1"] and src.query_id.tolist() == ["q0", "q1"]
+    assert pick(queries, passages, ["q2", "q0"]).query_id.tolist() == ["q0", "q2"]  # a subset file, in query order
+    with pytest.raises(AssertionError):
+        pick(queries, passages, ["q0", "q9"])
+
+
+def test_a_passage_dropped_from_the_subset_leaves_the_tables(tmp_path, monkeypatch):
+    client = FakeClient(fake_api)
+    monkeypatch.setattr(G.anthropic, "Anthropic", lambda: client)
+    corpus, queries, out = write_inputs(tmp_path, 3)
+    G.main(corpus, queries, out, 2)
+    G.main(corpus, queries, out, ["q0", "q2"])  # q1 replaced by q2: only q2 is generated
+    assert len(client.requests) == 6
+    d = pd.read_parquet(tmp_path / "out" / "dataset.parquet")
+    assert sorted(d.query_id.unique()) == ["q0", "q2"] and len(d) == 6
 
 
 def fake_api(kwargs):
