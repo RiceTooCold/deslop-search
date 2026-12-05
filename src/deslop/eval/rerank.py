@@ -1,8 +1,8 @@
 """Reranking baselines (adr/0008): rerank BM25's top 20 per query, as runs (adr/0006).
-Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--data DIR]   (default all queries of the
-     BM25 runs, data/)
+Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--data DIR]   (default
+     all queries of the BM25 runs, every kind of query, data/)
 - reranker: a key of RERANKERS, or bm25 (no model: writes only the control setting in BM25's own order).
-- for each kind of query (retrieve.QUERIES), candidates come from BM25 with the same kind, <data>/runs/bm25-<kind>.run:
+- for each kind of query (retrieve.QUERIES, or those in --kinds), candidates come from BM25 with the same kind, <data>/runs/bm25-<kind>.run:
   - real: BM25's top 20 -> <data>/runs/<reranker>-<kind>.run
   - control: plus every member of the query's source family (the source passage and its versions, adr/0007) not
     among them, placed by its BM25 score from the same index (most are below BM25's top 100, so not in the run)
@@ -10,8 +10,12 @@ Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--data 
 - each run: the reranked candidates, then the rest of the BM25 run in its order without them, 100 per query; those
   get scores below every candidate's.
 - passages are truncated to 512 tokens.
+- luna, luna-quality: listwise (Luna); the API key comes from OPENAI_API_KEY.
 """
 import argparse
+import hashlib
+import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -48,6 +52,20 @@ def fill(ranked, ranking, k=K):
     rest = [d for d in ranking if d not in seen][: max(k - len(ranked), 0)]
     floor = min(s for _, s in ranked)
     return ranked + [(d, floor - 1 - i) for i, d in enumerate(rest)]
+
+
+def truncate(tokenizer, text):
+    ids = tokenizer.encode(text, add_special_tokens=False)
+    return text if len(ids) <= MAX_TOKENS else tokenizer.decode(ids[:MAX_TOKENS])
+
+
+def parse_permutation(text, n):
+    """Candidate indices (0-based) in the order the reply lists them, and whether the reply was a clean permutation
+    of 1..n. As RankGPT parses, every number counts as an identifier; out-of-range ones and repeats are dropped, and
+    the missing ones follow in their original order."""
+    numbers = [int(m) - 1 for m in re.findall(r"\d+", text)]
+    order = list(dict.fromkeys(i for i in numbers if 0 <= i < n))
+    return order + [i for i in range(n) if i not in order], len(numbers) == len(order) == n
 
 
 def families(data):
@@ -101,12 +119,9 @@ class Qwen3:
         self.prefix_ids = self.tokenizer.encode(self.prefix, add_special_tokens=False)
         self.suffix_ids = self.tokenizer.encode(self.suffix, add_special_tokens=False)
 
-    def truncate(self, text):
-        ids = self.tokenizer.encode(text, add_special_tokens=False)
-        return text if len(ids) <= MAX_TOKENS else self.tokenizer.decode(ids[:MAX_TOKENS])
-
     def score(self, pairs):
-        texts = [f"<Instruct>: {self.instruction}\n<Query>: {q}\n<Document>: {self.truncate(d)}" for q, d in pairs]
+        texts = [f"<Instruct>: {self.instruction}\n<Query>: {q}\n<Document>: {truncate(self.tokenizer, d)}"
+                 for q, d in pairs]
         ids = [self.prefix_ids + t + self.suffix_ids
                for t in self.tokenizer(texts, add_special_tokens=False)["input_ids"]]
         scores = np.empty(len(ids), dtype=np.float32)
@@ -120,10 +135,86 @@ class Qwen3:
         return scores
 
 
-RERANKERS = {"minilm": MiniLM, "qwen3": Qwen3}
+class Luna:
+    """Listwise, as RankGPT (Sun et al., EMNLP 2023): all candidates of a query, numbered, in one request; the reply
+    is a permutation such as [3] > [1] > ..., parsed by parse_permutation. The score is the position from the end, so
+    the first gets the highest. Passages are truncated to 512 tokens of Qwen3's tokenizer (OpenAI does not publish
+    the model's; Qwen3's byte-level BPE decodes back to the original text, unlike MiniLM's lowercasing one).
+    Responses API without reasoning, as RankGPT's chat models; every reply is appended to <data>/rerank/<name>.jsonl
+    under a hash of the request, and a rerun reads it back instead of calling again."""
+
+    model = "gpt-6-luna"
+    effort = "none"
+    price = {"input": 0.10, "cached": 0.01, "output": 0.50}  # US$ per MTok, standard tier, prompts < 272k
+    instructions = "You are an intelligent assistant that ranks passages by {criterion} to a search query."
+    prompt = ("I will provide you with {n} passages, each indicated by a numerical identifier []. Rank the passages "
+              "based on {criterion} to the search query: {query}\n\n{passages}\n\nSearch Query: {query}\n"
+              "Rank the {n} passages above based on {criterion} to the search query.{guidance} List all of them in "
+              "descending order using their identifiers, the best first. The output format should be [] > [], e.g., "
+              "[2] > [1]. Only respond with the ranking results; do not say any word or explain.")
+
+    def __init__(self, data, name, criterion, guidance=""):
+        from openai import OpenAI
+        from transformers import AutoTokenizer
+
+        self.client = OpenAI()
+        self.tokenizer = AutoTokenizer.from_pretrained(Qwen3.model)
+        self.criterion, self.guidance = criterion, guidance
+        self.cache_path = data / "rerank" / f"{name}.jsonl"
+        self.cache_path.parent.mkdir(exist_ok=True)
+        self.cache = {}
+        if self.cache_path.exists():
+            with open(self.cache_path) as f:
+                self.cache = {r["key"]: r for r in map(json.loads, f)}
+        self.calls = self.failures = 0
+        self.usage = {"requests": 0, "input": 0, "cached": 0, "output": 0, "reasoning": 0}
+
+    def rank(self, query, docs):
+        """docs: [(doc_id, text)] in first-stage order -> [(doc_id, score)] best first."""
+        passages = "\n\n".join(f"[{i}] {truncate(self.tokenizer, t)}" for i, (_, t) in enumerate(docs, 1))
+        request = {"model": self.model, "reasoning": {"effort": self.effort},
+                   "instructions": self.instructions.format(criterion=self.criterion),
+                   "input": self.prompt.format(n=len(docs), query=query, passages=passages, criterion=self.criterion,
+                                               guidance=self.guidance and " " + self.guidance)}
+        key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        if key not in self.cache:
+            r = self.client.responses.create(**request)
+            u = r.usage
+            record = {"key": key, "query": query, "doc_ids": [d for d, _ in docs], "reply": r.output_text,
+                      "usage": {"input": u.input_tokens, "cached": u.input_tokens_details.cached_tokens,
+                                "output": u.output_tokens, "reasoning": u.output_tokens_details.reasoning_tokens}}
+            with open(self.cache_path, "a") as f:  # one line per reply, so an interrupted run keeps what it paid for
+                f.write(json.dumps(record) + "\n")
+            self.cache[key] = record
+            self.calls += 1
+        record = self.cache[key]
+        for k, v in record["usage"].items():
+            self.usage[k] += v
+        self.usage["requests"] += 1
+        order, clean = parse_permutation(record["reply"], len(docs))
+        self.failures += not clean
+        return [(docs[i][0], float(len(docs) - p)) for p, i in enumerate(order)]
+
+    def report(self):
+        u = self.usage
+        cost = ((u["input"] - u["cached"]) * self.price["input"] + u["cached"] * self.price["cached"]
+                + u["output"] * self.price["output"]) / 1e6
+        return (f"{self.model}: {u['requests']} requests ({self.calls} new API calls), input {u['input']} tokens "
+                f"({u['cached']} cached), output {u['output']} ({u['reasoning']} reasoning), US${cost:.4f}; "
+                f"{self.failures} replies not a clean permutation")
 
 
-def main(reranker, subset, data):
+RERANKERS = {
+    "minilm": lambda data: MiniLM(),
+    "qwen3": lambda data: Qwen3(),
+    "luna": lambda data: Luna(data, "luna", "their relevance"),
+    "luna-quality": lambda data: Luna(data, "luna-quality", "their relevance and writing quality",
+                                      "A better passage both answers the query and is well written: accurate, clear, "
+                                      "concise and coherent."),
+}
+
+
+def main(reranker, subset, data, kinds=tuple(QUERIES)):
     if reranker != "bm25" and reranker not in RERANKERS:
         raise ValueError(f"unknown reranker {reranker!r}; use bm25 or one of {list(RERANKERS)}")
     docs = load_index(data)
@@ -133,9 +224,9 @@ def main(reranker, subset, data):
     source = pd.read_parquet(data / "queries/queries.parquet", columns=["query_id", "source_doc_id"])
     source = dict(zip(source.query_id, source.source_doc_id))
     index = bm25_index(docs.text.tolist())
-    model = RERANKERS[reranker]() if reranker != "bm25" else None
+    model = RERANKERS[reranker](data) if reranker != "bm25" else None
 
-    for kind in QUERIES:
+    for kind in kinds:
         bm25 = read_run(data / "runs" / f"bm25-{kind}.run")
         queries = load_queries(data, kind, subset)
         queries = {q: t for q, t in queries.items() if q in bm25}
@@ -147,7 +238,12 @@ def main(reranker, subset, data):
             real[qid] = bm25[qid][:DEPTH]
             ctrl[qid] = control_candidates(real[qid], {d: float(all_scores[position[d]]) for d in members})
         runs = {f"bm25-{kind}-ctrl": ctrl}
-        if model:
+        if isinstance(model, Luna):  # listwise: each candidate list is one request
+            def rerank(cands):
+                return {q: model.rank(queries[q], [(d, text[d]) for d, _ in c]) for q, c in cands.items()}
+
+            runs = {f"{reranker}-{kind}": rerank(real), f"{reranker}-{kind}-ctrl": rerank(ctrl)}
+        elif model:
             # the control candidates include the real ones, so one pass scores both
             pairs = [(qid, d) for qid, cands in ctrl.items() for d, _ in cands]
             scored = dict(zip(pairs, model.score([(queries[q], text[d]) for q, d in pairs])))
@@ -161,13 +257,16 @@ def main(reranker, subset, data):
             write_run(data / "runs" / f"{name}.run", name, list(queries),
                       [[d for d, _ in r] for r in rows], [[s for _, s in r] for r in rows])
             print(f"{name}: {len(queries)} queries -> {data / 'runs' / name}.run", flush=True)
+    if isinstance(model, Luna):
+        print(model.report())
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("reranker", help=f"bm25 or one of {list(RERANKERS)}")
     ap.add_argument("subset", nargs="?", help="number of leading queries, or a file with one query_id per line")
+    ap.add_argument("--kinds", nargs="+", choices=list(QUERIES), default=list(QUERIES))
     ap.add_argument("--data", type=Path, default=Path("data"))
     a = ap.parse_args()
     subset = int(a.subset) if a.subset and a.subset.isdigit() else Path(a.subset).read_text().split() if a.subset else None
-    main(a.reranker, subset, a.data)
+    main(a.reranker, subset, a.data, a.kinds)
