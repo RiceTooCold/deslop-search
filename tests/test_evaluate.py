@@ -105,3 +105,28 @@ def test_quality_metrics(tmp_path):
 def test_versions_table_needs_quality(tmp_path):
     with pytest.raises(ValueError, match="quality"):
         evaluate_versions(tmp_path, VERSIONS.drop(columns="quality"))
+
+
+def test_ties_are_one_order_for_every_measure(tmp_path):
+    # tied scores: RR@10 and nDCG@10 must read the same order; 1e-9 apart is not a tie
+    scores, _ = evaluate(*write(tmp_path, "q1 Q0 10_s1 1 1.0 x\nq1 Q0 11_s1 2 1.0 x\n"))
+    assert scores["nDCG@10"] == pytest.approx(1.0 if scores["RR@10"] == 1.0 else 1 / math.log2(3))
+    scores, _ = evaluate(*write(tmp_path, "q1 Q0 11_s1 1 1.0 x\nq1 Q0 10_s1 2 1.000000001 x\n"))
+    assert scores["RR@10"] == scores["nDCG@10"] == pytest.approx(1.0)
+
+
+TIED = pd.DataFrame([("a_polish", "a", "polish", 1, []), ("a_slop_all", "a", "slop_all", 0, ["c1"])],
+                    columns=["doc_id", "source_doc_id", "version", "quality", "codes"])
+
+
+def test_ties_count_half_and_do_not_favor_versions(tmp_path):
+    TIED.to_parquet(tmp_path / "versions.parquet")
+    # original tied with slop, polish above both
+    run = "q1 Q0 a_polish 1 2 x\nq1 Q0 a 2 1 x\nq1 Q0 a_slop_all 3 1 x\n"
+    scores, _ = evaluate(*write(tmp_path, run, "q1 0 a 1\n"), tmp_path / "versions.parquet")
+    assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx((0.5 + 1) / 2)
+    # original tied with polish: no source bias, whichever id sorts first
+    run = "q1 Q0 a 1 2 x\nq1 Q0 a_polish 2 2 x\nq1 Q0 a_slop_all 3 1 x\n"
+    scores, _ = evaluate(*write(tmp_path, run, "q1 0 a 1\n"), tmp_path / "versions.parquet")
+    assert scores["source bias (Relative Δ)"] == pytest.approx(0.0)
+    assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx(1.0)
