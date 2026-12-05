@@ -1,7 +1,10 @@
 """Retrieval baselines (adr/0008): rank all passages plus W3's versions for each query, top 100 as a run (adr/0006).
 Run: uv run python -m deslop.eval.retrieve <ranker> [n | query_id file] [--data DIR]   (default all queries, data/)
-- ranker: bm25 or a key of DENSE; writes <data>/runs/<ranker>-kw.run (W2's `query`) and <ranker>-nl.run
-  (`query_sentence`, adr/0009)
+- ranker: bm25 or a key of DENSE; writes one run per kind of query (QUERIES), <data>/runs/<ranker>-<kind>.run:
+  - kw: article title + section title (W2's `query`)
+  - kwsub: kw followed by the titles of the section's subsections (W2's `query_long`; equal to kw when the section
+    has none, 82% of the 1,000-query subset)
+  - nl: kw rewritten as a sentence from a template (`query_sentence`, adr/0009)
 - index: <data>/corpus/passages.parquet plus <data>/slop/versions.parquet (adr/0010), `text` only
 - bm25: bm25s defaults (Lucene BM25, k1 1.5, b 0.75), English stopwords, Snowball stemmer
 - dense: sentence-transformers, inputs truncated to 512 tokens; passage embeddings are cached in
@@ -15,7 +18,11 @@ import numpy as np
 import pandas as pd
 
 K = 100
-QUERIES = {"kw": ("queries.parquet", "query"), "nl": ("queries_sentence.parquet", "query_sentence")}
+QUERIES = {
+    "kw": ("queries.parquet", "query"),
+    "kwsub": ("queries.parquet", "query_long"),
+    "nl": ("queries_sentence.parquet", "query_sentence"),
+}
 
 
 @dataclass(frozen=True)
