@@ -2,7 +2,8 @@
 Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--data DIR]   (default
      all queries of the BM25 runs, every kind of query, data/)
 - reranker: a key of RERANKERS, or bm25 (no model: writes only the control setting in BM25's own order).
-- for each kind of query (retrieve.QUERIES, or those in --kinds), candidates come from BM25 with the same kind, <data>/runs/bm25-<kind>.run:
+- for each kind of query (retrieve.QUERIES, or those in --kinds), candidates come from BM25 with the same kind,
+  <data>/runs/bm25-<kind>.run:
   - real: BM25's top 20 -> <data>/runs/<reranker>-<kind>.run
   - control: plus every member of the query's source family (the source passage and its versions, adr/0007) not
     among them, placed by its BM25 score from the same index (most are below BM25's top 100, so not in the run)
@@ -166,8 +167,8 @@ class Luna:
         if self.cache_path.exists():
             with open(self.cache_path) as f:
                 self.cache = {r["key"]: r for r in map(json.loads, f)}
-        self.calls = self.failures = 0
-        self.usage = {"requests": 0, "input": 0, "cached": 0, "output": 0, "reasoning": 0}
+        self.requests = self.failures = 0
+        self.usage = {"calls": 0, "input": 0, "cached": 0, "output": 0, "reasoning": 0}  # new API calls only
 
     def rank(self, query, docs):
         """docs: [(doc_id, text)] in first-stage order -> [(doc_id, score)] best first."""
@@ -186,11 +187,11 @@ class Luna:
             with open(self.cache_path, "a") as f:  # one line per reply, so an interrupted run keeps what it paid for
                 f.write(json.dumps(record) + "\n")
             self.cache[key] = record
-            self.calls += 1
+            self.usage["calls"] += 1
+            for k, v in record["usage"].items():
+                self.usage[k] += v
         record = self.cache[key]
-        for k, v in record["usage"].items():
-            self.usage[k] += v
-        self.usage["requests"] += 1
+        self.requests += 1
         order, clean = parse_permutation(record["reply"], len(docs))
         self.failures += not clean
         return [(docs[i][0], float(len(docs) - p)) for p, i in enumerate(order)]
@@ -199,8 +200,9 @@ class Luna:
         u = self.usage
         cost = ((u["input"] - u["cached"]) * self.price["input"] + u["cached"] * self.price["cached"]
                 + u["output"] * self.price["output"]) / 1e6
-        return (f"{self.model}: {u['requests']} requests ({self.calls} new API calls), input {u['input']} tokens "
-                f"({u['cached']} cached), output {u['output']} ({u['reasoning']} reasoning), US${cost:.4f}; "
+        return (f"{self.model}: {self.requests} requests, {u['calls']} new API calls (the rest from the cache): input "
+                f"{u['input']} tokens ({u['cached']} cached), output {u['output']} ({u['reasoning']} reasoning), "
+                f"US${cost:.4f}; "
                 f"{self.failures} replies not a clean permutation")
 
 
