@@ -16,7 +16,7 @@ def test_sentence_templates():
 
 def test_make_sentence_queries():
     q = pd.DataFrame({"query_id": ["q00000", "q00001"], "source_doc_id": ["2_s1", "1_s3"],
-                      "query": ["B Plot", "A Reception"], "query_long": ["B Plot", "A Reception"], "grade": ["GA", "FA"]})
+                      "query": ["B Plot", "A Reception"], "query_subsections": ["B Plot", "A Reception"], "grade": ["GA", "FA"]})
     d = pd.DataFrame({"doc_id": ["1_s3", "2_s1"], "title": ["A", "B"], "section_title": ["Reception", "Plot"]})
     s = make_sentence_queries(q, d)
     check_sentence_queries(s, q)
