@@ -56,17 +56,31 @@ def load_queries(data, kind, subset=None):
     return dict(zip(q.query_id, q[column]))
 
 
-def bm25_search(texts, queries, k=K):
-    """(doc indices, scores), each (len(queries), k), best first."""
+def bm25_index(texts):
     import bm25s
+
+    retriever = bm25s.BM25()
+    retriever.index(bm25s.tokenize(texts, stopwords="en", stemmer=_stemmer()))
+    return retriever
+
+
+def bm25_tokens(queries):
+    """Each query as a list of token strings, so it is looked up in the index's vocabulary (token ids would come
+    from a vocabulary of their own)."""
+    import bm25s
+
+    return bm25s.tokenize(queries, stopwords="en", stemmer=_stemmer(), return_ids=False)
+
+
+def _stemmer():
     import Stemmer
 
-    stemmer = Stemmer.Stemmer("english")
-    retriever = bm25s.BM25()
-    retriever.index(bm25s.tokenize(texts, stopwords="en", stemmer=stemmer))
-    # as strings, so they are looked up in the index's vocabulary (ids would come from a vocabulary of their own)
-    tokens = bm25s.tokenize(queries, stopwords="en", stemmer=stemmer, return_ids=False)
-    return retriever.retrieve(tokens, k=k)
+    return Stemmer.Stemmer("english")
+
+
+def bm25_search(texts, queries, k=K):
+    """(doc indices, scores), each (len(queries), k), best first."""
+    return bm25_index(texts).retrieve(bm25_tokens(queries), k=k)
 
 
 def dense_search(cfg, docs, queries, cache_dir, k=K):
@@ -105,12 +119,13 @@ def top_k(scores, k=K):
     return np.take_along_axis(idx, order, axis=1), np.take_along_axis(top, order, axis=1)
 
 
-def write_run(path, run_name, query_ids, doc_ids, indices, scores):
+def write_run(path, run_name, query_ids, doc_ids, scores):
+    """doc_ids and scores hold one ranked sequence per query, best first."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
-        for qid, row, row_scores in zip(query_ids, indices, scores):
-            for rank, (i, s) in enumerate(zip(row, row_scores), 1):
-                f.write(f"{qid} Q0 {doc_ids[i]} {rank} {float(s)} {run_name}\n")
+        for qid, row, row_scores in zip(query_ids, doc_ids, scores):
+            for rank, (d, s) in enumerate(zip(row, row_scores), 1):
+                f.write(f"{qid} Q0 {d} {rank} {float(s)} {run_name}\n")
 
 
 def main(ranker, subset, data):
@@ -129,7 +144,8 @@ def main(ranker, subset, data):
         rows = slice(start, start + len(qs))
         start += len(qs)
         name = f"{ranker}-{kind}"
-        write_run(data / "runs" / f"{name}.run", name, list(qs), docs.doc_id.to_numpy(), found[0][rows], found[1][rows])
+        write_run(data / "runs" / f"{name}.run", name, list(qs), docs.doc_id.to_numpy()[found[0][rows]],
+                  found[1][rows])
         print(f"{name}: {len(qs)} queries -> {data / 'runs' / name}.run")
 
 
