@@ -2,8 +2,8 @@
 Run: uv run python -m deslop.eval.retrieve <ranker> [n | query_id file] [--data DIR]   (default all queries, data/)
 - ranker: bm25 or a key of DENSE; writes one run per kind of query (QUERIES), <data>/runs/<ranker>-<kind>.run:
   - kw: article title + section title (W2's `query`)
-  - kwsub: kw followed by the titles of the section's subsections (W2's `query_long`; equal to kw when the section
-    has none, 82% of the 1,000-query subset)
+  - kwsub: kw followed by the titles of the section's subsections (W2's `query_subsections`; equal to kw when the
+    section has none, 82% of the 1,000-query subset)
   - nl: kw rewritten as a sentence from a template (`query_sentence`, adr/0009)
 - index: <data>/corpus/passages.parquet plus <data>/slop/versions.parquet (adr/0010), `text` only
 - bm25: bm25s defaults (Lucene BM25, k1 1.5, b 0.75), English stopwords, Snowball stemmer
@@ -20,7 +20,7 @@ import pandas as pd
 K = 100
 QUERIES = {
     "kw": ("queries.parquet", "query"),
-    "kwsub": ("queries.parquet", "query_long"),
+    "kwsub": ("queries.parquet", "query_subsections"),
     "nl": ("queries_sentence.parquet", "query_sentence"),
 }
 
