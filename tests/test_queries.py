@@ -32,8 +32,9 @@ def test_make_queries():
     # article 3: list, too short, empty heading; 4 and 5: B and C
     assert sorted(by_doc.index.str.split("_").str[0]) == ["1", "2", "6"], by_doc.index
     assert by_doc.loc["1_s1", "query"] == "Article 1 Early life"
-    assert by_doc.loc["1_s1", "query_long"] == "Article 1 Early life Childhood"
-    assert by_doc.loc["2_s1", "query_long"] == by_doc.loc["2_s1", "query"] and by_doc.loc["2_s1", "grade"] == "FA"
+    assert by_doc.loc["1_s1", "query_subsections"] == "Article 1 Early life Childhood"
+    assert by_doc.loc["2_s1", "query_subsections"] == by_doc.loc["2_s1", "query"]
+    assert by_doc.loc["2_s1", "grade"] == "FA"
     picks = {s for seed in range(20) for s in make_queries(d, seed).source_doc_id if s.startswith("6_")}
     assert len(picks) > 1, "the passage of article 6 should depend on the seed"
 
@@ -60,7 +61,7 @@ def test_check_queries():
     with pytest.raises(AssertionError):
         check_queries(q.drop(columns="grade"))
     with pytest.raises(AssertionError):
-        check_queries(q.assign(query_long=q["query"].str[:-1]))
+        check_queries(q.assign(query_subsections=q["query"].str[:-1]))
     bad_source = q.copy()
     bad_source.loc[0, "source_doc_id"] = "3_s1"  # list_like
     with pytest.raises(AssertionError):
