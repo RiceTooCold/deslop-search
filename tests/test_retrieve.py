@@ -21,7 +21,7 @@ def test_bm25_queries_use_index_vocabulary():
 def test_run_file_scores(tmp_path):
     idx, scores = top_k(np.array([[0.2, 0.8, 0.5]]), 3)
     run = tmp_path / "x.run"
-    write_run(run, "x", ["q1"], np.array(["10_s1", "10_s1_slop_all", "20_s2"]), idx, scores)
+    write_run(run, "x", ["q1"], np.array(["10_s1", "10_s1_slop_all", "20_s2"])[idx], scores)
     assert run.read_text().splitlines()[0] == "q1 Q0 10_s1_slop_all 1 0.8 x"
     (tmp_path / "qrels").write_text("q1 0 20_s2 1\n")
     result, n = evaluate(run, tmp_path / "qrels", measures="RR@10")
