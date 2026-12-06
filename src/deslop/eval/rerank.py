@@ -1,6 +1,6 @@
 """Reranking baselines (adr/0008): rerank BM25's top 20 per query, as runs (adr/0006).
-Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--data DIR]   (default
-     all queries of the BM25 runs, every kind of query, data/)
+Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--reverse] [--data DIR]
+     (default all queries of the BM25 runs, every kind of query, data/)
 - reranker: a key of RERANKERS, or bm25 (no model: writes only the control setting in BM25's own order).
 - for each kind of query (retrieve.QUERIES, or those in --kinds), candidates come from BM25 with the same kind,
   <data>/runs/bm25-<kind>.run:
@@ -11,7 +11,8 @@ Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds
 - each run: the reranked candidates, then the rest of the BM25 run in its order without them, 100 per query; those
   get scores below every candidate's.
 - passages are truncated to 512 tokens.
-- luna, luna-quality: listwise (Luna); the API key comes from OPENAI_API_KEY.
+- luna, luna-quality: listwise (Luna); the API key comes from OPENAI_API_KEY. --reverse gives the model the candidates
+  in reverse BM25 order, to check how much its ranking follows the order it reads them in; its runs end in -rev.
 """
 import argparse
 import hashlib
@@ -216,7 +217,7 @@ RERANKERS = {
 }
 
 
-def main(reranker, subset, data, kinds=tuple(QUERIES)):
+def main(reranker, subset, data, kinds=tuple(QUERIES), reverse=False):
     if reranker != "bm25" and reranker not in RERANKERS:
         raise ValueError(f"unknown reranker {reranker!r}; use bm25 or one of {list(RERANKERS)}")
     docs = load_index(data)
@@ -227,6 +228,9 @@ def main(reranker, subset, data, kinds=tuple(QUERIES)):
     source = dict(zip(source.query_id, source.source_doc_id))
     index = bm25_index(docs.text.tolist())
     model = RERANKERS[reranker](data) if reranker != "bm25" else None
+    if reverse and not isinstance(model, Luna):
+        raise ValueError("--reverse only applies to a listwise reranker")
+    rev = "-rev" if reverse else ""
 
     for kind in kinds:
         bm25 = read_run(data / "runs" / f"bm25-{kind}.run")
@@ -242,9 +246,10 @@ def main(reranker, subset, data, kinds=tuple(QUERIES)):
         runs = {f"bm25-{kind}-ctrl": ctrl}
         if isinstance(model, Luna):  # listwise: each candidate list is one request
             def rerank(cands):
-                return {q: model.rank(queries[q], [(d, text[d]) for d, _ in c]) for q, c in cands.items()}
+                return {q: model.rank(queries[q], [(d, text[d]) for d, _ in c][::-1 if reverse else 1])
+                        for q, c in cands.items()}
 
-            runs = {f"{reranker}-{kind}": rerank(real), f"{reranker}-{kind}-ctrl": rerank(ctrl)}
+            runs = {f"{reranker}-{kind}{rev}": rerank(real), f"{reranker}-{kind}-ctrl{rev}": rerank(ctrl)}
         elif model:
             # the control candidates include the real ones, so one pass scores both
             pairs = [(qid, d) for qid, cands in ctrl.items() for d, _ in cands]
@@ -268,7 +273,8 @@ if __name__ == "__main__":
     ap.add_argument("reranker", help=f"bm25 or one of {list(RERANKERS)}")
     ap.add_argument("subset", nargs="?", help="number of leading queries, or a file with one query_id per line")
     ap.add_argument("--kinds", nargs="+", choices=list(QUERIES), default=list(QUERIES))
+    ap.add_argument("--reverse", action="store_true", help="listwise only: candidates in reverse BM25 order")
     ap.add_argument("--data", type=Path, default=Path("data"))
     a = ap.parse_args()
     subset = int(a.subset) if a.subset and a.subset.isdigit() else Path(a.subset).read_text().split() if a.subset else None
-    main(a.reranker, subset, a.data, a.kinds)
+    main(a.reranker, subset, a.data, a.kinds, a.reverse)
