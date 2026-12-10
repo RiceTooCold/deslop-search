@@ -207,13 +207,23 @@ class Luna:
                 f"{self.failures} replies not a clean permutation")
 
 
+# the problems are the 7 slop codes of deslop.slop.prompts (adr/0010), described as defects, not as the operations
+# W3 used to inject them
+QUALITY_GUIDANCE = (
+    "Judge quality as an encyclopedia editor would. A good passage states specific, accurate facts plainly, stays on "
+    "its topic, attributes its claims, and reads in a neutral tone. A poor passage has problems such as vague or "
+    "padded wording that says little, repetition or formulaic phrasing, drift into general background, errors or "
+    "unsupported claims, one-sided or sweeping judgements, illogical or disjointed flow, and promotional, overwrought, "
+    "jargon-heavy or unnatural language. Relevance comes first: do not rank a passage higher for being well written "
+    "if it does not address the query. Among passages that address the query, rank those with such problems below "
+    "those without. Differences in fluency or style alone, without the problems above, do not make one passage better "
+    "than another.")
+
 RERANKERS = {
     "minilm": lambda data: MiniLM(),
     "qwen3": lambda data: Qwen3(),
     "luna": lambda data: Luna(data, "luna", "their relevance"),
-    "luna-quality": lambda data: Luna(data, "luna-quality", "their relevance and writing quality",
-                                      "A better passage both answers the query and is well written: accurate, clear, "
-                                      "concise and coherent."),
+    "luna-quality": lambda data: Luna(data, "luna-quality", "their relevance and quality", QUALITY_GUIDANCE),
 }
 
 
