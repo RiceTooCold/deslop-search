@@ -216,7 +216,8 @@ QUALITY_GUIDANCE = (
     "unsupported claims, one-sided or sweeping judgements, illogical or disjointed flow, and promotional, overwrought, "
     "jargon-heavy or unnatural language. Relevance comes first: do not rank a passage higher for being well written "
     "if it does not address the query. Among passages that address the query, rank those with such problems below "
-    "those without; small differences in wording alone do not make one passage better than another.")
+    "those without. Differences in fluency or style alone, without the problems above, do not make one passage better "
+    "than another.")
 
 RERANKERS = {
     "minilm": lambda data: MiniLM(),
