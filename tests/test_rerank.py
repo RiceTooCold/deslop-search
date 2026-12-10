@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 
-from deslop.eval.rerank import Luna, control_candidates, fill, parse_permutation, read_run
+from deslop.eval.rerank import Luna, control_candidates, fill, parse_permutation, read_run, shuffled_rank
 
 
 def test_control_adds_missing_family_by_bm25_score():
@@ -81,3 +81,19 @@ def test_luna_numbers_refer_to_the_order_given_and_replies_are_cached(tmp_path):
     luna.rank("q", docs)
     assert len(luna.client.requests) == 1 and luna.usage["calls"] == 1 and luna.requests == 2
     assert len((tmp_path / "luna.jsonl").read_text().splitlines()) == 1
+
+
+def test_shuffled_rank_averages_over_reproducible_shuffles():
+    docs = [("a", "x"), ("b", "y"), ("c", "z")]
+    seen = []
+
+    def by_position(order):  # a ranker that only follows the order it is given
+        seen.append([d for d, _ in order])
+        return [(d, float(len(order) - p)) for p, (d, _) in enumerate(order)]
+
+    ranked = shuffled_rank(by_position, "q1", docs, 6)
+    assert len(seen) == 6 and len({tuple(o) for o in seen}) > 1
+    assert sum(s for _, s in ranked) == 6.0  # each shuffle's scores 3 + 2 + 1, averaged
+    first = list(seen)
+    seen.clear()
+    assert shuffled_rank(by_position, "q1", docs, 6) == ranked and seen == first

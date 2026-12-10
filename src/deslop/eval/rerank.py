@@ -1,5 +1,6 @@
 """Reranking baselines (adr/0008): rerank BM25's top 20 per query, as runs (adr/0006).
-Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--reverse] [--data DIR]
+Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds KIND ...] [--reverse | --shuffle N]
+     [--data DIR]
      (default all queries of the BM25 runs, every kind of query, data/)
 - reranker: a key of RERANKERS, or bm25 (no model: writes only the control setting in BM25's own order).
 - for each kind of query (retrieve.QUERIES, or those in --kinds), candidates come from BM25 with the same kind,
@@ -13,10 +14,12 @@ Run: uv run python -m deslop.eval.rerank <reranker> [n | query_id file] [--kinds
 - passages are truncated to 512 tokens.
 - luna, luna-quality: listwise (Luna); the API key comes from OPENAI_API_KEY. --reverse gives the model the candidates
   in reverse BM25 order, to check how much its ranking follows the order it reads them in; its runs end in -rev.
+  --shuffle N ranks N shuffles of each candidate list and averages the scores (shuffled_rank); its runs end in -shufN.
 """
 import argparse
 import hashlib
 import json
+import random
 import re
 from pathlib import Path
 
@@ -68,6 +71,19 @@ def parse_permutation(text, n):
     numbers = [int(m) - 1 for m in re.findall(r"\d+", text)]
     order = list(dict.fromkeys(i for i in numbers if 0 <= i < n))
     return order + [i for i in range(n) if i not in order], len(numbers) == len(order) == n
+
+
+def shuffled_rank(rank, key, docs, n):
+    """Permutation self-consistency (Tang et al., NAACL 2024), aggregated by mean score: rank(docs) -> [(doc_id,
+    score)] is called on n shuffles of docs, each seeded by key and its index, so a rerun asks the same requests and
+    reads them from the cache. Returns [(doc_id, mean score)] best first."""
+    total = dict.fromkeys((d for d, _ in docs), 0.0)
+    for i in range(n):
+        order = docs[:]
+        random.Random(f"{key} {i}").shuffle(order)
+        for d, score in rank(order):
+            total[d] += score / n
+    return sorted(total.items(), key=lambda x: -x[1])
 
 
 def families(data):
@@ -142,12 +158,14 @@ class Luna:
     is a permutation such as [3] > [1] > ..., parsed by parse_permutation. The score is the position from the end, so
     the first gets the highest. Passages are truncated to 512 tokens of Qwen3's tokenizer (OpenAI does not publish
     the model's; Qwen3's byte-level BPE decodes back to the original text, unlike MiniLM's lowercasing one).
-    Responses API without reasoning, as RankGPT's chat models; every reply is appended to <data>/rerank/<name>.jsonl
+    Responses API without reasoning, as RankGPT's chat models, on the Flex tier (half price, slower; the tier is not
+    part of the request's hash, so replies cached before it stay valid); every reply is appended to <data>/rerank/<name>.jsonl
     under a hash of the request, and a rerun reads it back instead of calling again."""
 
     model = "gpt-6-luna"
     effort = "none"
-    price = {"input": 0.10, "cached": 0.01, "output": 0.50}  # US$ per MTok, standard tier, prompts < 272k
+    service_tier = "flex"
+    price = {"input": 0.05, "cached": 0.005, "output": 0.25}  # US$ per MTok, flex tier, prompts < 272k
     instructions = "You are an intelligent assistant that ranks passages by {criterion} to a search query."
     prompt = ("I will provide you with {n} passages, each indicated by a numerical identifier []. Rank the passages "
               "based on {criterion} to the search query: {query}\n\n{passages}\n\nSearch Query: {query}\n"
@@ -159,7 +177,7 @@ class Luna:
         from openai import OpenAI
         from transformers import AutoTokenizer
 
-        self.client = OpenAI()
+        self.client = OpenAI(timeout=900, max_retries=10)  # flex: slow replies, and 429 when capacity runs out
         self.tokenizer = AutoTokenizer.from_pretrained(Qwen3.model)
         self.criterion, self.guidance = criterion, guidance
         self.cache_path = data / "rerank" / f"{name}.jsonl"
@@ -180,7 +198,7 @@ class Luna:
                                                guidance=self.guidance and " " + self.guidance)}
         key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         if key not in self.cache:
-            r = self.client.responses.create(**request)
+            r = self.client.responses.create(**request, service_tier=self.service_tier)
             u = r.usage
             record = {"key": key, "query": query, "doc_ids": [d for d, _ in docs], "reply": r.output_text,
                       "usage": {"input": u.input_tokens, "cached": u.input_tokens_details.cached_tokens,
@@ -227,7 +245,7 @@ RERANKERS = {
 }
 
 
-def main(reranker, subset, data, kinds=tuple(QUERIES), reverse=False):
+def main(reranker, subset, data, kinds=tuple(QUERIES), reverse=False, shuffle=0):
     if reranker != "bm25" and reranker not in RERANKERS:
         raise ValueError(f"unknown reranker {reranker!r}; use bm25 or one of {list(RERANKERS)}")
     docs = load_index(data)
@@ -238,9 +256,11 @@ def main(reranker, subset, data, kinds=tuple(QUERIES), reverse=False):
     source = dict(zip(source.query_id, source.source_doc_id))
     index = bm25_index(docs.text.tolist())
     model = RERANKERS[reranker](data) if reranker != "bm25" else None
-    if reverse and not isinstance(model, Luna):
-        raise ValueError("--reverse only applies to a listwise reranker")
-    rev = "-rev" if reverse else ""
+    if (reverse or shuffle) and not isinstance(model, Luna):
+        raise ValueError("--reverse and --shuffle only apply to a listwise reranker")
+    if reverse and shuffle:
+        raise ValueError("--reverse and --shuffle exclude each other")
+    rev = "-rev" if reverse else f"-shuf{shuffle}" if shuffle else ""
 
     for kind in kinds:
         bm25 = read_run(data / "runs" / f"bm25-{kind}.run")
@@ -255,9 +275,14 @@ def main(reranker, subset, data, kinds=tuple(QUERIES), reverse=False):
             ctrl[qid] = control_candidates(real[qid], {d: float(all_scores[position[d]]) for d in members})
         runs = {f"bm25-{kind}-ctrl": ctrl}
         if isinstance(model, Luna):  # listwise: each candidate list is one request
+            def rank_one(q, c):
+                docs = [(d, text[d]) for d, _ in c][::-1 if reverse else 1]
+                if shuffle:
+                    return shuffled_rank(lambda order: model.rank(queries[q], order), q, docs, shuffle)
+                return model.rank(queries[q], docs)
+
             def rerank(cands):
-                return {q: model.rank(queries[q], [(d, text[d]) for d, _ in c][::-1 if reverse else 1])
-                        for q, c in cands.items()}
+                return {q: rank_one(q, c) for q, c in cands.items()}
 
             runs = {f"{reranker}-{kind}{rev}": rerank(real), f"{reranker}-{kind}-ctrl{rev}": rerank(ctrl)}
         elif model:
@@ -284,7 +309,8 @@ if __name__ == "__main__":
     ap.add_argument("subset", nargs="?", help="number of leading queries, or a file with one query_id per line")
     ap.add_argument("--kinds", nargs="+", choices=list(QUERIES), default=list(QUERIES))
     ap.add_argument("--reverse", action="store_true", help="listwise only: candidates in reverse BM25 order")
+    ap.add_argument("--shuffle", type=int, default=0, help="listwise only: average over N shuffled candidate orders")
     ap.add_argument("--data", type=Path, default=Path("data"))
     a = ap.parse_args()
     subset = int(a.subset) if a.subset and a.subset.isdigit() else Path(a.subset).read_text().split() if a.subset else None
-    main(a.reranker, subset, a.data, a.kinds, a.reverse)
+    main(a.reranker, subset, a.data, a.kinds, a.reverse, a.shuffle)
