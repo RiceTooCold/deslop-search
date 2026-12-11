@@ -1,3 +1,4 @@
+import pytest
 from types import SimpleNamespace
 
 from deslop.eval.rerank import Luna, control_candidates, fill, parse_permutation, read_run, shuffled_rank
@@ -97,3 +98,25 @@ def test_shuffled_rank_averages_over_reproducible_shuffles():
     first = list(seen)
     seen.clear()
     assert shuffled_rank(by_position, "q1", docs, 6) == ranked and seen == first
+
+
+def test_luna_waits_out_flex_429_but_not_an_exhausted_quota(tmp_path, monkeypatch):
+    import httpx2 as httpx
+    from openai import RateLimitError
+
+    def error(code):
+        response = httpx.Response(429, request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
+        return RateLimitError("busy", response=response, body={"code": code})
+
+    waits = []
+    monkeypatch.setattr("deslop.eval.rerank.time.sleep", waits.append)
+    luna = fake_luna(tmp_path, "[1] > [2]")
+    create, errors = luna.client.create, [error(None), error(None), error(None)]
+    luna.client.create = lambda **r: (_ for _ in ()).throw(errors.pop()) if errors else create(**r)
+    assert [d for d, _ in luna.rank("q", [("a", "x"), ("b", "y")])] == ["a", "b"]
+    assert waits == [60, 120, 240] and luna.client.requests[0]["service_tier"] == "flex"
+
+    luna = fake_luna(tmp_path / "x", "[1]")
+    luna.client.create = lambda **r: (_ for _ in ()).throw(error("insufficient_quota"))
+    with pytest.raises(RateLimitError):
+        luna.rank("q", [("a", "x")])

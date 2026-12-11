@@ -21,6 +21,7 @@ import hashlib
 import json
 import random
 import re
+import time
 from pathlib import Path
 
 import numpy as np
@@ -177,7 +178,7 @@ class Luna:
         from openai import OpenAI
         from transformers import AutoTokenizer
 
-        self.client = OpenAI(timeout=900, max_retries=10)  # flex: slow replies, and 429 when capacity runs out
+        self.client = OpenAI(timeout=900)  # flex replies can be slow
         self.tokenizer = AutoTokenizer.from_pretrained(Qwen3.model)
         self.criterion, self.guidance = criterion, guidance
         self.cache_path = data / "rerank" / f"{name}.jsonl"
@@ -198,7 +199,7 @@ class Luna:
                                                guidance=self.guidance and " " + self.guidance)}
         key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
         if key not in self.cache:
-            r = self.client.responses.create(**request, service_tier=self.service_tier)
+            r = self.create(request)
             u = r.usage
             record = {"key": key, "query": query, "doc_ids": [d for d, _ in docs], "reply": r.output_text,
                       "usage": {"input": u.input_tokens, "cached": u.input_tokens_details.cached_tokens,
@@ -214,6 +215,22 @@ class Luna:
         order, clean = parse_permutation(record["reply"], len(docs))
         self.failures += not clean
         return [(docs[i][0], float(len(docs) - p)) for p, i in enumerate(order)]
+
+    def create(self, request, first_wait=60, max_wait=600):
+        """Flex answers 429 while it has no capacity, sometimes for hours: wait (doubling up to max_wait seconds) and
+        try again until it answers. A 429 for an exhausted quota is raised, since waiting does not help."""
+        from openai import RateLimitError
+
+        wait = first_wait
+        while True:
+            try:
+                return self.client.responses.create(**request, service_tier=self.service_tier)
+            except RateLimitError as e:
+                if e.code == "insufficient_quota":
+                    raise
+                print(f"429 ({e.message[:80]}), retrying in {wait} s", flush=True)
+                time.sleep(wait)
+                wait = min(wait * 2, max_wait)
 
     def report(self):
         u = self.usage
