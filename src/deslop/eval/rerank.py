@@ -218,7 +218,7 @@ class Luna:
 
     def create(self, request, first_wait=60, max_wait=600):
         """Flex answers 429 while it has no capacity, sometimes for hours: wait (doubling up to max_wait seconds) and
-        try again until it answers. A 429 for an exhausted quota is raised, since waiting does not help."""
+        try again until it answers. A 429 for exhausted credits or quota is raised, since waiting does not help."""
         from openai import RateLimitError
 
         wait = first_wait
@@ -226,7 +226,7 @@ class Luna:
             try:
                 return self.client.responses.create(**request, service_tier=self.service_tier)
             except RateLimitError as e:
-                if e.code == "insufficient_quota":
+                if e.type == "insufficient_quota":  # no credits or quota left: code credit_balance_exhausted, among others
                     raise
                 print(f"429 ({e.message[:80]}), retrying in {wait} s", flush=True)
                 time.sleep(wait)

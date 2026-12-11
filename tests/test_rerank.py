@@ -104,19 +104,19 @@ def test_luna_waits_out_flex_429_but_not_an_exhausted_quota(tmp_path, monkeypatc
     import httpx2 as httpx
     from openai import RateLimitError
 
-    def error(code):
+    def error(code, kind):
         response = httpx.Response(429, request=httpx.Request("POST", "https://api.openai.com/v1/responses"))
-        return RateLimitError("busy", response=response, body={"code": code})
+        return RateLimitError("busy", response=response, body={"code": code, "type": kind})
 
     waits = []
     monkeypatch.setattr("deslop.eval.rerank.time.sleep", waits.append)
     luna = fake_luna(tmp_path, "[1] > [2]")
-    create, errors = luna.client.create, [error(None), error(None), error(None)]
+    create, errors = luna.client.create, [error(None, None)] * 3
     luna.client.create = lambda **r: (_ for _ in ()).throw(errors.pop()) if errors else create(**r)
     assert [d for d, _ in luna.rank("q", [("a", "x"), ("b", "y")])] == ["a", "b"]
     assert waits == [60, 120, 240] and luna.client.requests[0]["service_tier"] == "flex"
 
     luna = fake_luna(tmp_path / "x", "[1]")
-    luna.client.create = lambda **r: (_ for _ in ()).throw(error("insufficient_quota"))
+    luna.client.create = lambda **r: (_ for _ in ()).throw(error("credit_balance_exhausted", "insufficient_quota"))
     with pytest.raises(RateLimitError):
         luna.rank("q", [("a", "x")])
