@@ -7,7 +7,7 @@ import pytest
 from deslop.eval.rerank import DEPTH, control_candidates, fill, read_run
 from deslop.eval.retrieve import write_run
 from deslop.rerank.folds import FOLDS, fold_path
-from deslop.rerank.tfidf import Length, Tfidf, main, revert, win_rate, within_family
+from deslop.rerank.tfidf import Length, Tfidf, main, revert, win_rate, within_family, without_examples
 
 GOOD = ["the river rises in the hills north of town {i}", "it was built in 19{i:02d} by the county council"]
 SLOP = "therefore the river is widely regarded as remarkable near town {i}"
@@ -64,9 +64,22 @@ def test_revert_puts_back_the_edits_of_one_code():
              SimpleNamespace(text=" It is widely admired.", source_text="", codes=["Bias", "Tone"]),
              SimpleNamespace(text="", source_text="however", codes=["Bias"])]  # a pure deletion
     slop = "Therefore, he left in 1965. It is widely admired."
-    assert revert(slop, spans, "Factuality") == ("Therefore, he left in 1957. It is widely admired.", 1)
-    assert revert(slop, spans, "Bias") == ("Therefore, he left in 1965.", 1)
+    assert revert(slop, spans, lambda s: "Factuality" in s.codes) == ("Therefore, he left in 1957. It is widely admired.", 1)
+    assert revert(slop, spans, lambda s: "Bias" in s.codes) == ("Therefore, he left in 1965.", 1)
     assert revert(slop, spans) == ("He left in 1957.", 3)
+
+
+def test_without_examples_puts_back_only_the_edits_that_copy_the_prompt():
+    dataset = pd.DataFrame({"doc_id": ["a", "a_slop_all"], "slop": [False, True],
+                            "text": ["He left in 1957. Some admired it.",
+                                     "Therefore, he left in 1965. It is widely regarded as a classic."]})
+    spans = {"a_slop_all": [SimpleNamespace(text="in 1965", source_text="in 1957", codes=["Factuality"]),
+                            SimpleNamespace(text="Therefore, he", source_text="He", codes=["Coherence"]),
+                            SimpleNamespace(text="It is widely regarded as a classic.", source_text="Some admired it.",
+                                            codes=["Bias"])]}
+    plain, n = without_examples(dataset, spans)
+    assert n == 2 and plain.text.tolist() == [dataset.text[0], "He left in 1965. Some admired it."]
+    assert dataset.text[1].startswith("Therefore")  # the dataset passed in is left as it was
 
 
 @pytest.fixture

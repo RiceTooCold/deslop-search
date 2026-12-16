@@ -14,12 +14,15 @@ Run: uv run python -m deslop.rerank.tfidf [variant ...] [--explain] [--data DIR]
 - prints, per variant: how often the score orders a family's members correctly (a tie counts half), the AUC of
   slop against non-slop over each test fold's family members, and how many of the other candidates (ordinary
   Wikipedia passages) score as low as slop.
-- --explain (tfidf only): the words with the largest weights, and how much of the gap between a slop version and
-  its original closes when the edits of one slop code are put back (<data>/slop/slop_spans.parquet).
+- --explain (tfidf only), from the recorded edits (<data>/slop/slop_spans.parquet): the words with the largest
+  weights; how much of the gap between a slop version and its original closes when the edits of one slop code are
+  put back; and the scores when the edits that copy an example phrase of the slop prompt are put back, which is a
+  slop set without the wording the prompt handed the model.
 """
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -38,6 +41,9 @@ from deslop.slop.prompts import CODES
 MIN_DF = 3  # a word counts when at least this many training passages have it
 C = 1.0
 CAUGHT = 0.9  # the share of test slop a threshold must catch when counting false alarms
+# the phrases deslop.slop.prompts quotes as examples of an edit; "X, a Y at Z, found that" is left out: 5 edits use it
+PROMPT_EXAMPLES = re.compile(r"\btherefore\b|\bwidely\s+regarded\b|\buniversally\b"
+                             r"|\baccording to\b[^.]{0,40}\bhistorian\b|\bhistorian\b[^.]{0,60}\buniversity\b", re.I)
 
 
 class Tfidf:
@@ -165,15 +171,45 @@ def main(variants, data, kinds=tuple(QUERIES), explain=False):
     return report
 
 
-def revert(text, spans, code=None):
-    """A slop version with the edits of one slop code (every code when None) put back to the source wording.
-    Returns the text and how many edits were put back; pure deletions have no text to find and stay."""
+def revert(text, spans, chosen=lambda span: True):
+    """A slop version with the chosen edits put back to the source wording. Returns the text and how many edits
+    were put back; pure deletions have no text to find and stay."""
     n = 0
     for s in spans:
-        if (code is None or code in s.codes) and s.text and s.text in text:
+        if chosen(s) and s.text and s.text in text:
             text = text.replace(s.text, s.source_text, 1)
             n += 1
     return text, n
+
+
+def load_spans(data):
+    """doc_id of a slop version -> its recorded edits."""
+    spans = pd.read_parquet(data / "slop/slop_spans.parquet", columns=["doc_id", "text", "codes", "source_text"])
+    spans["source_text"] = spans.source_text.fillna("")  # an inserted span has no source wording
+    return {d: list(g.itertuples(index=False)) for d, g in spans.groupby("doc_id")}
+
+
+def without_examples(dataset, spans):
+    """The dataset with every edit that holds an example phrase of the slop prompt put back, and how many were."""
+    out, n = dataset.copy(), 0
+    for i in out.index[out.slop]:
+        out.at[i, "text"], put_back = revert(out.at[i, "text"], spans.get(out.at[i, "doc_id"], []),
+                                             lambda s: bool(PROMPT_EXAMPLES.search(s.text)))
+        n += put_back
+    return out, n
+
+
+def out_of_fold(variant, train_set, test_set, folds):
+    """Fit on train_set's training families, score test_set's families of the held-out fold: the within-family win
+    rates and the mean AUC over the folds."""
+    scores, auc = {}, []
+    for k in range(FOLDS):
+        train, test = split(folds, k)
+        rows = test_set[test_set.query_id.isin(test)]
+        s = fit(variant, train_set, train).score(rows.text.tolist())
+        scores.update(zip(rows.doc_id, s))
+        auc.append(roc_auc_score(~rows.slop.to_numpy(), s))
+    return {**within_family(test_set, scores), "AUC": np.mean(auc)}
 
 
 def explain_tfidf(data, dataset, folds, top=25):
@@ -182,31 +218,42 @@ def explain_tfidf(data, dataset, folds, top=25):
     print("towards slop:", ", ".join(f"{w} {v:.2f}" for w, v in weights[::-1][:top].items()))
     print("towards non-slop:", ", ".join(f"{w} {v:.2f}" for w, v in weights[:top].items()))
 
-    spans = pd.read_parquet(data / "slop/slop_spans.parquet", columns=["doc_id", "text", "codes", "source_text"])
-    spans["source_text"] = spans.source_text.fillna("")  # an inserted span has no source wording
-    spans = {d: list(g.itertuples(index=False)) for d, g in spans.groupby("doc_id")}
+    spans = load_spans(data)
     original = dict(zip(dataset.doc_id[dataset.version == "original"], dataset.text[dataset.version == "original"]))
-    closed, gap, edits = dict.fromkeys([*CODES, "all codes"], 0.0), 0.0, dict.fromkeys([*CODES, "all codes"], 0)
+    chosen = {code: lambda s, code=code: code in s.codes for code in CODES} | {"all codes": lambda s: True}
+    closed, gap, edits = dict.fromkeys(chosen, 0.0), 0.0, dict.fromkeys(chosen, 0)
     for k in range(FOLDS):
         train, test = split(folds, k)
         scorer = fit("tfidf", dataset, train)
         rows = dataset[dataset.query_id.isin(test) & dataset.slop]
         base = scorer.score(rows.text.tolist())
         gap += float(np.sum(scorer.score([original[s] for s in rows.source_doc_id]) - base))
-        for name in closed:
-            put_back = [revert(t, spans.get(d, []), None if name == "all codes" else name)
-                        for d, t in zip(rows.doc_id, rows.text)]
+        for name in chosen:
+            put_back = [revert(t, spans.get(d, []), chosen[name]) for d, t in zip(rows.doc_id, rows.text)]
             closed[name] += float(np.sum(scorer.score([t for t, _ in put_back]) - base))
             edits[name] += sum(n for _, n in put_back)
     print("\nshare of the original-slop score gap closed by putting one code's edits back (out-of-fold):")
     for name in closed:
         print(f"  {name}: {closed[name] / gap:.3f} ({edits[name]} edits)")
 
+    plain, n = without_examples(dataset, spans)
+    held = plain.text[plain.slop].str.contains(PROMPT_EXAMPLES).sum()
+    print(f"\nslop versions with the {n} edits that copy an example phrase of the slop prompt put back "
+          f"({held} still hold one outside a recorded edit), out-of-fold:")
+    rows = {"trained and tested on the slop versions": out_of_fold("tfidf", dataset, dataset, folds),
+            "tested without the examples": out_of_fold("tfidf", dataset, plain, folds),
+            "trained and tested without the examples": out_of_fold("tfidf", plain, plain, folds),
+            "length, without the examples": out_of_fold("length", plain, plain, folds),
+            "tfidf-drop10, trained and tested without the examples": out_of_fold("tfidf-drop10", plain, plain, folds)}
+    print(pd.DataFrame(rows).T.to_string(float_format=lambda x: f"{x:.3f}"))
+    weights = pd.Series(fit("tfidf", plain, list(folds)).weights()).sort_values()
+    print("towards slop without the examples:", ", ".join(f"{w} {v:.2f}" for w, v in weights[::-1][:top].items()))
+
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("variants", nargs="*", default=list(VARIANTS), help=f"some of {list(VARIANTS)}")
-    ap.add_argument("--explain", action="store_true", help="largest weights and the contribution of each slop code")
+    ap.add_argument("--explain", action="store_true", help="largest weights, each slop code's share, and slop without the prompt's examples")
     ap.add_argument("--data", type=Path, default=Path("data"))
     a = ap.parse_args()
     main(a.variants, a.data, explain=a.explain)
