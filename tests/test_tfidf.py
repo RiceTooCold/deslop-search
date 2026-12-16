@@ -100,6 +100,9 @@ def data(tmp_path):
     dataset = pd.DataFrame(rows, columns=["doc_id", "source_doc_id", "query_id", "version", "text"])
     dataset.to_parquet(tmp_path / "slop/dataset.parquet")
     dataset[dataset.version != "original"].to_parquet(tmp_path / "slop/versions.parquet")
+    pd.DataFrame({"doc_id": [f"{d}_slop_all" for d in source], "text": [SLOP.format(i=i) for i in range(n)],
+                  "codes": [["Bias", "Coherence"]] * n, "source_text": [None] * n}
+                 ).to_parquet(tmp_path / "slop/slop_spans.parquet")
     other = [f"x{j}_s0" for j in range(30)]
     pd.DataFrame({"doc_id": source + other,
                   "text": orig + [f"the council met in town {j} near the hills" for j in range(30)]}
@@ -135,6 +138,16 @@ def test_main_scores_each_fold_with_the_model_that_did_not_train_on_it(data):
     for i in range(10):
         candidates = [d for d, _ in run[f"q{i}"][:DEPTH + 2]]
         assert candidates[-1] == f"{i}_s1_slop_all"
+
+
+def test_noex_variant_scores_slop_without_the_prompt_examples(data):
+    report = main(["tfidf-noex"], data, kinds=("kw",))
+    # the whole slop sentence is one edit that holds "therefore": put back, a slop version reads like its original
+    assert report["tfidf-noex"]["original > slop"] == 0.5
+    scored = {r["doc_id"]: r for r in map(json.loads, open(data / "quality/tfidf-noex-fold0.jsonl"))}
+    assert scored["0_s1_slop_all"]["score"] == scored["0_s1"]["score"]
+    assert scored["0_s1_slop_all"]["sha256"] != scored["0_s1"]["sha256"]  # the text scored keeps the edit's space
+    assert len(read_run(data / "runs/tfidf-noex-kw-ctrl.run")) == 10
 
 
 def test_main_rejects_an_unknown_variant(data):

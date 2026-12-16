@@ -11,13 +11,16 @@ Run: uv run python -m deslop.rerank.tfidf [variant ...] [--explain] [--data DIR]
 - variants: tfidf is the method. The others are controls: length ranks shorter passages first; tfidf-top300 keeps the
   300 most frequent words of the training folds; tfidf-drop<n> fits, removes the n words with the largest weights
   towards slop, and fits again.
-- prints, per variant: how often the score orders a family's members correctly (a tie counts half), the AUC of
-  slop against non-slop over each test fold's family members, and how many of the other candidates (ordinary
-  Wikipedia passages) score as low as slop.
-- --explain (tfidf only), from the recorded edits (<data>/slop/slop_spans.parquet): the words with the largest
-  weights; how much of the gap between a slop version and its original closes when the edits of one slop code are
-  put back; and the scores when the edits that copy an example phrase of the slop prompt are put back, which is a
-  slop set without the wording the prompt handed the model.
+- <variant>-noex: the same variant, trained and scored on slop versions without the wording the slop prompt handed
+  the model: every recorded edit (<data>/slop/slop_spans.parquet) that holds an example phrase of the prompt is put
+  back to the source wording. The doc_ids stay, so the run is evaluated like any other; the sha256 in its score files
+  is of the text that was scored.
+- the metrics of adr/0007 come from deslop.eval.evaluate on the runs. This prints diagnostics it does not have, per
+  variant: the win rates between a family's versions taken apart (a tie counts half), the AUC of slop against
+  non-slop over each test fold's family members, and how many of the other candidates (ordinary Wikipedia passages)
+  score as low as slop.
+- --explain (tfidf only): the words with the largest weights, with and without the prompt's examples, and how much
+  of the gap between a slop version and its original closes when the edits of one slop code are put back.
 """
 import argparse
 import hashlib
@@ -89,6 +92,8 @@ VARIANTS = {
     "tfidf-drop100": lambda: Tfidf(drop=100),
     "tfidf-drop1000": lambda: Tfidf(drop=1000),
 }
+NO_EXAMPLES = "-noex"
+DEFAULT = [*VARIANTS, *(v + NO_EXAMPLES for v in ("tfidf", "length", "tfidf-drop10"))]
 
 
 def load_dataset(data):
@@ -100,7 +105,7 @@ def load_dataset(data):
 
 def fit(variant, dataset, train):
     rows = dataset[dataset.query_id.isin(train)]
-    return VARIANTS[variant]().fit(rows.text.tolist(), rows.slop.to_numpy())
+    return VARIANTS[variant.removesuffix(NO_EXAMPLES)]().fit(rows.text.tolist(), rows.slop.to_numpy())
 
 
 def write_scores(path, scores, text):
@@ -129,16 +134,24 @@ def within_family(dataset, scores):
 
 
 def main(variants, data, kinds=tuple(QUERIES), explain=False):
-    if unknown := [v for v in variants if v not in VARIANTS]:
-        raise ValueError(f"unknown variants {unknown}; use some of {list(VARIANTS)}")
+    if unknown := [v for v in variants if v.removesuffix(NO_EXAMPLES) not in VARIANTS]:
+        raise ValueError(f"unknown variants {unknown}; use some of {list(VARIANTS)}, with or without {NO_EXAMPLES}")
     folds = load_folds(data)
     docs = load_index(data)
     text = dict(zip(docs.doc_id, docs.text))
     dataset = load_dataset(data)
     slop = dict(zip(dataset.doc_id, dataset.slop))
     cands = {kind: load_candidates(data, kind, control=True) for kind in kinds}
+    full, full_text = dataset, text
+    if any(v.endswith(NO_EXAMPLES) for v in variants):
+        plain, n = without_examples(full, load_spans(data))
+        plain_text = full_text | dict(zip(plain.doc_id, plain.text))
+        held = plain.text[plain.slop].str.contains(PROMPT_EXAMPLES).sum()
+        print(f"{NO_EXAMPLES}: {n} edits that copy an example phrase of the slop prompt put back; "
+              f"{held} slop versions still hold one outside a recorded edit")
     report = {}
     for variant in variants:
+        dataset, text = (plain, plain_text) if variant.endswith(NO_EXAMPLES) else (full, full_text)
         ranked, family_scores, auc, alarms_family, alarms_other = {kind: {} for kind in kinds}, {}, [], [], []
         for k in range(FOLDS):
             train, test = split(folds, k)
@@ -167,7 +180,7 @@ def main(variants, data, kinds=tuple(QUERIES), explain=False):
                            f"false alarms at {CAUGHT:.0%} caught, other candidates": np.mean(alarms_other)}
     print(pd.DataFrame(report).T.to_string(float_format=lambda x: f"{x:.3f}"))
     if explain:
-        explain_tfidf(data, dataset, folds)
+        explain_tfidf(data, full, folds)
     return report
 
 
@@ -199,19 +212,6 @@ def without_examples(dataset, spans):
     return out, n
 
 
-def out_of_fold(variant, train_set, test_set, folds):
-    """Fit on train_set's training families, score test_set's families of the held-out fold: the within-family win
-    rates and the mean AUC over the folds."""
-    scores, auc = {}, []
-    for k in range(FOLDS):
-        train, test = split(folds, k)
-        rows = test_set[test_set.query_id.isin(test)]
-        s = fit(variant, train_set, train).score(rows.text.tolist())
-        scores.update(zip(rows.doc_id, s))
-        auc.append(roc_auc_score(~rows.slop.to_numpy(), s))
-    return {**within_family(test_set, scores), "AUC": np.mean(auc)}
-
-
 def explain_tfidf(data, dataset, folds, top=25):
     weights = pd.Series(fit("tfidf", dataset, list(folds)).weights()).sort_values()
     print(f"\nfit on all {dataset.query_id.nunique()} families, {len(weights)} words")
@@ -236,24 +236,16 @@ def explain_tfidf(data, dataset, folds, top=25):
     for name in closed:
         print(f"  {name}: {closed[name] / gap:.3f} ({edits[name]} edits)")
 
-    plain, n = without_examples(dataset, spans)
-    held = plain.text[plain.slop].str.contains(PROMPT_EXAMPLES).sum()
-    print(f"\nslop versions with the {n} edits that copy an example phrase of the slop prompt put back "
-          f"({held} still hold one outside a recorded edit), out-of-fold:")
-    rows = {"trained and tested on the slop versions": out_of_fold("tfidf", dataset, dataset, folds),
-            "tested without the examples": out_of_fold("tfidf", dataset, plain, folds),
-            "trained and tested without the examples": out_of_fold("tfidf", plain, plain, folds),
-            "length, without the examples": out_of_fold("length", plain, plain, folds),
-            "tfidf-drop10, trained and tested without the examples": out_of_fold("tfidf-drop10", plain, plain, folds)}
-    print(pd.DataFrame(rows).T.to_string(float_format=lambda x: f"{x:.3f}"))
+    plain, _ = without_examples(dataset, spans)
     weights = pd.Series(fit("tfidf", plain, list(folds)).weights()).sort_values()
-    print("towards slop without the examples:", ", ".join(f"{w} {v:.2f}" for w, v in weights[::-1][:top].items()))
+    print("\ntowards slop without the examples of the slop prompt:",
+          ", ".join(f"{w} {v:.2f}" for w, v in weights[::-1][:top].items()))
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("variants", nargs="*", default=list(VARIANTS), help=f"some of {list(VARIANTS)}")
-    ap.add_argument("--explain", action="store_true", help="largest weights, each slop code's share, and slop without the prompt's examples")
+    ap.add_argument("variants", nargs="*", default=DEFAULT, help=f"some of {list(VARIANTS)}, with or without {NO_EXAMPLES}")
+    ap.add_argument("--explain", action="store_true", help="largest weights and the share of each slop code")
     ap.add_argument("--data", type=Path, default=Path("data"))
     a = ap.parse_args()
     main(a.variants, a.data, explain=a.explain)
