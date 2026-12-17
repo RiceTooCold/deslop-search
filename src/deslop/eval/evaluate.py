@@ -55,7 +55,7 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
     scores = aggregate(measures, [Qrel(q.query_id, m.doc_id, q.relevance) for q in relevant for m in family[q]], run)
     quality = [Qrel(q.query_id, m.doc_id, int(m.quality)) for q in relevant for m in family[q]]
     scores["quality-biased nDCG@10"] = aggregate([nDCG @ 10], quality, run)["nDCG@10"]
-    # proposal (#39): every relevant doc gains 1 over irrelevant ones, so slop pushed below them costs score
+    # every relevant doc gains 1 over irrelevant ones, so slop pushed below them costs score
     plus_one = [q._replace(relevance=q.relevance + 1) for q in quality]
     scores["quality-biased nDCG@10 (+1)"] = aggregate([nDCG @ 10], plus_one, run)["nDCG@10"]
 
