@@ -29,11 +29,12 @@ import json
 import math
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
-from deslop.eval.evaluate import evaluate
+from deslop.eval.evaluate import accuracy, evaluate
 from deslop.eval.rerank import fill, read_run
 from deslop.eval.retrieve import QUERIES, write_run
 from deslop.rerank.candidates import load_candidates, save_run
@@ -57,7 +58,8 @@ def zscore(x):
 
 def fuse(relevance, quality, lam):
     """relevance: [(doc_id, score)] of one query's candidates; quality: doc_id -> score, higher is better.
-    Returns [(doc_id, fused score)], best first; docs with equal fused scores keep relevance's order."""
+    Returns [(doc_id, fused score)], best first; docs with equal fused scores keep the order of `relevance`, which
+    relevance_scores gives in load_candidates' order (BM25's). Ties count half in the evaluation anyway (adr/0011)."""
     docs = [d for d, _ in relevance]
     fused = zscore([s for _, s in relevance]) + lam * zscore([quality[d] for d in docs])
     return sorted(zip(docs, fused.tolist()), key=lambda x: -x[1])
@@ -130,9 +132,10 @@ def check_coverage(scores, rel, queries, what):
 
 
 def split_pairwise(run, data):
-    """The pairwise accuracy of original > slop and of polish > slop, scored as adr/0007 and 0011 score
-    pairwise accuracy[non-slop>slop]: a tie counts half, a doc missing from the run ranks last, and a pair with both
-    missing is skipped. run: query_id -> [(doc_id, score)]; the qrels give each query's source passage."""
+    """The pairwise accuracy of original > slop and of polish > slop: the pairs of
+    pairwise accuracy[non-slop>slop] split by the better doc, scored by deslop.eval.evaluate's own accuracy() so
+    ties and missing docs follow its rules (adr/0007, 0011). run: query_id -> [(doc_id, score)]; the qrels give each
+    query's source passage. Not part of deslop.eval.evaluate; #39 may move it there."""
     versions = pd.read_parquet(data / VERSIONS, columns=["doc_id", "source_doc_id", "version"])
     by_source = {}
     for v in versions.itertuples(index=False):
@@ -142,17 +145,16 @@ def split_pairwise(run, data):
         q, _, d, rel = line.split()
         if int(rel) > 0:
             sources.setdefault(q, []).append(d)
-    wins = {ORIGINAL: [], POLISH: []}
+    pairs = {ORIGINAL: [], POLISH: []}
+    score = {}
     for q, rows in run.items():
-        score = dict(rows)
+        score.update(((q, d), s) for d, s in rows)
         for s in sources.get(q, []):
             fam = by_source.get(s, [])
             for slop in (v.doc_id for v in fam if v.version.startswith("slop_")):
                 for key, better in [(ORIGINAL, s)] + [(POLISH, v.doc_id) for v in fam if v.version == "polish"]:
-                    b, w = score.get(better, -math.inf), score.get(slop, -math.inf)
-                    if b > -math.inf or w > -math.inf:
-                        wins[key].append(1.0 if b > w else 0.5 if b == w else 0.0)
-    return {k: sum(v) / len(v) if v else math.nan for k, v in wins.items()}
+                    pairs[key].append((q, SimpleNamespace(doc_id=better), SimpleNamespace(doc_id=slop)))
+    return {k: accuracy(v, score) for k, v in pairs.items()}
 
 
 def measure(folder, data, ranked, first_stage):
