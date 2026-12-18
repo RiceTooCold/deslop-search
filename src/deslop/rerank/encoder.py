@@ -1,7 +1,7 @@
 """Method 2, advanced version (#37): a slop score from the text alone, a fine-tuned encoder that learns to rank the
 versions of a family.
 Run: uv run python -m deslop.rerank.encoder [fold ...] [--max-tokens N] [--epochs N] [--beta B] [--limit N]
-     [--runs-only] [--kinds KIND ...] [--data DIR] [--models DIR]
+     [--noex] [--runs-only] [--kinds KIND ...] [--data DIR] [--models DIR]
      (default every fold, 1,536 tokens, 3 epochs, beta 1, every kind of query, data/, <data>/models/)
 - model: answerdotai/ModernBERT-base with one output over the mean of its token vectors; higher is better. It reads up
   to 8,192 tokens; 1,536 holds every family member (at most 800 words, adr/0005), where W4's rerankers stop at 512
@@ -15,7 +15,11 @@ Run: uv run python -m deslop.rerank.encoder [fold ...] [--max-tokens N] [--epoch
 - per round: <data>/quality/<name>-fold<k>.jsonl, a score for every control candidate of fold k's queries (doc_id,
   sha256 of the text, score: deslop.eval.quality's format), and the weights in <models>/<name>-fold<k>/. name is
   encoder, or encoder-<N> with --max-tokens N other than 1,536 (#37 asks what the second half of a long passage adds:
-  run it with 512).
+  run it with 512), followed by -noex with --noex.
+- --noex (#36's -noex): trained and scored on slop versions without the wording the slop prompt handed the model:
+  every recorded edit (<data>/slop/slop_spans.parquet) that holds an example phrase of the prompt is put back to the
+  source wording. The doc_ids stay, so the run is evaluated like any other; the sha256 in the score files is of the
+  text that was scored.
 - once all five folds have scores: <data>/runs/<name>-<kind>-ctrl.run, the control candidates ranked by the score
   alone, as the W4 quality signals are (adr/0008). Rounds can run on different machines: put the score files in one
   <data>/quality/ and run with --runs-only.
@@ -31,6 +35,7 @@ import json
 import math
 import platform
 import random
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -46,6 +51,10 @@ from deslop.rerank.folds import FOLDS, load_folds, split
 MODEL = "answerdotai/ModernBERT-base"
 MAX_TOKENS = 1536
 CAUGHT = 0.9  # the share of slop a threshold catches when counting other candidates as low as slop, as in #36
+# the phrases deslop.slop.prompts quotes as examples of an edit, as #36 (deslop.rerank.tfidf) defines them;
+# import them from there once it is on main
+PROMPT_EXAMPLES = re.compile(r"\btherefore\b|\bwidely\s+regarded\b|\buniversally\b"
+                             r"|\baccording to\b[^.]{0,40}\bhistorian\b|\bhistorian\b[^.]{0,60}\buniversity\b", re.I)
 
 
 @dataclass
@@ -60,10 +69,12 @@ class Settings:
     checkpointing: bool = True  # recompute activations in the backward pass: slower, much less memory
     limit: int = 0
     seed: int = 0
+    noex: bool = False
 
     @property
     def name(self):
         name = "encoder" if self.max_tokens == MAX_TOKENS else f"encoder-{self.max_tokens}"
+        name += "-noex" if self.noex else ""
         return f"{name}-limit{self.limit}" if self.limit else name
 
 
@@ -87,11 +98,44 @@ def load_model(name):
     return tokenizer, model
 
 
-def load_dataset(data):
+def load_dataset(data, noex=False):
     d = pd.read_parquet(data / "slop/dataset.parquet",
                         columns=["doc_id", "source_doc_id", "query_id", "version", "text"])
     d["slop"] = d.version.str.startswith(SLOP_PREFIX)
+    if noex:
+        d, n = without_examples(d, load_spans(data))
+        held = d.text[d.slop].str.contains(PROMPT_EXAMPLES).sum()
+        print(f"-noex: {n} edits that copy an example phrase of the slop prompt put back; "
+              f"{held} slop versions still hold one outside a recorded edit", flush=True)
     return d
+
+
+def load_spans(data):
+    """doc_id of a slop version -> its recorded edits."""
+    spans = pd.read_parquet(data / "slop/slop_spans.parquet", columns=["doc_id", "text", "codes", "source_text"])
+    spans["source_text"] = spans.source_text.fillna("")  # an inserted span has no source wording
+    return {d: list(g.itertuples(index=False)) for d, g in spans.groupby("doc_id")}
+
+
+def revert(text, spans, chosen=lambda span: True):
+    """A slop version with the chosen edits put back to the source wording. Returns the text and how many edits
+    were put back; pure deletions have no text to find and stay."""
+    n = 0
+    for s in spans:
+        if chosen(s) and s.text and s.text in text:
+            text = text.replace(s.text, s.source_text, 1)
+            n += 1
+    return text, n
+
+
+def without_examples(dataset, spans):
+    """The dataset with every edit that holds an example phrase of the slop prompt put back, and how many were."""
+    out, n = dataset.copy(), 0
+    for i in out.index[out.slop]:
+        out.at[i, "text"], put_back = revert(out.at[i, "text"], spans.get(out.at[i, "doc_id"], []),
+                                             lambda s: bool(PROMPT_EXAMPLES.search(s.text)))
+        n += put_back
+    return out, n
 
 
 def families(dataset, query_ids):
@@ -320,7 +364,7 @@ def write_runs(data, folds, name, kinds):
 
 def main(data, ks, settings, models, kinds=tuple(QUERIES), runs_only=False):
     folds = load_folds(data)
-    dataset = load_dataset(data)
+    dataset = load_dataset(data, settings.noex)
     if not runs_only:
         import torch
 
@@ -352,11 +396,13 @@ if __name__ == "__main__":
     ap.add_argument("--batch", type=int, default=Settings.batch, help="texts per pass when scoring")
     ap.add_argument("--no-checkpointing", action="store_true", help="faster, but needs much more memory")
     ap.add_argument("--limit", type=int, default=0, help="the first N queries of each part: a timing run")
+    ap.add_argument("--noex", action="store_true", help="slop versions without the slop prompt's example phrases")
     ap.add_argument("--runs-only", action="store_true", help="write the runs from the score files of all 5 folds")
     ap.add_argument("--kinds", nargs="+", default=list(QUERIES), choices=list(QUERIES))
     ap.add_argument("--model", default=Settings.model)
     ap.add_argument("--data", type=Path, default=Path("data"))
     ap.add_argument("--models", type=Path, help="where the weights go (default <data>/models)")
     a = ap.parse_args()
-    s = Settings(a.model, a.max_tokens, a.epochs, a.lr, a.beta, a.accumulate, a.batch, not a.no_checkpointing, a.limit)
+    s = Settings(a.model, a.max_tokens, a.epochs, a.lr, a.beta, a.accumulate, a.batch, not a.no_checkpointing, a.limit,
+                 noex=a.noex)
     main(a.data, a.folds, s, a.models or a.data / "models", a.kinds, a.runs_only)

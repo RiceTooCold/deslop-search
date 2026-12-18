@@ -72,10 +72,28 @@ def data(tmp_path):
     return tmp_path
 
 
-def test_name_marks_the_token_limit_and_a_timing_run():
+def test_name_marks_the_token_limit_noex_and_a_timing_run():
     assert encoder.Settings().name == "encoder"
     assert encoder.Settings(max_tokens=512).name == "encoder-512"
     assert encoder.Settings(max_tokens=512, limit=50).name == "encoder-512-limit50"
+    assert encoder.Settings(noex=True).name == "encoder-noex"
+    assert encoder.Settings(max_tokens=512, noex=True, limit=50).name == "encoder-512-noex-limit50"
+
+
+def test_noex_puts_back_only_the_edits_with_a_prompt_example():
+    from types import SimpleNamespace
+
+    slop = "Therefore, he left in 1965. It is widely regarded as a classic."
+    spans = {"a_slop_all": [SimpleNamespace(text="Therefore, he", source_text="He"),
+                            SimpleNamespace(text="in 1965", source_text="in 1957"),
+                            SimpleNamespace(text="It is widely regarded as a classic.", source_text="Some admired it."),
+                            SimpleNamespace(text="", source_text="however")]}  # a pure deletion stays
+    d = pd.DataFrame({"doc_id": ["a", "a_slop_all"], "text": ["He left in 1957. Some admired it.", slop],
+                      "slop": [False, True]})
+    out, n = encoder.without_examples(d, spans)
+    assert n == 2
+    assert list(out.text) == ["He left in 1957. Some admired it.", "He left in 1965. Some admired it."]
+    assert d.text[1] == slop  # the input is left as it was
 
 
 def test_family_loss_is_ranknet_plus_the_original_polish_gap():
