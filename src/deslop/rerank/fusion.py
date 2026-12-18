@@ -2,7 +2,8 @@
 score, both standardised within the query's candidates; λ is chosen in each round of adr/0012's cross validation.
 Run: uv run python -m deslop.rerank.fusion <relevance> <quality> [--suffix S] [--tuning PATH] [--kinds KIND ...]
      [--data DIR]   (default kw and nl, data/)
-     e.g. qwen3 fast-detectgpt | luna fast-detectgpt --suffix -shuf3 | qwen3 length
+     e.g. qwen3 fast-detectgpt | luna fast-detectgpt --suffix=-shuf3 | qwen3 length
+     (--suffix needs the =: argparse reads a value starting with - as another option)
 - relevance: the scores W4's reranker gave the candidates, <data>/runs/<relevance>-<kind>[-ctrl]<suffix>.run
   (adr/0008); candidates as deslop.rerank.candidates gives them (BM25's top 20, plus the family in the control setting).
 - quality, higher is better:
@@ -229,7 +230,7 @@ if __name__ == "__main__":
     ap.add_argument("relevance", help="the reranker whose runs give the relevance scores, e.g. qwen3, luna")
     ap.add_argument("quality", help="length, a name in <data>/quality/ (e.g. fast-detectgpt), or a .jsonl path "
                                     "({k} for one file per round)")
-    ap.add_argument("--suffix", default="", help="after the kind and -ctrl in the relevance run's name, e.g. -shuf3")
+    ap.add_argument("--suffix", default="", help="after the kind and -ctrl in the relevance run's name; write --suffix=-shuf3, with the =")
     ap.add_argument("--tuning", help="per-round quality only: path with {k} to round k's scores of fold (k+1) mod 5")
     ap.add_argument("--kinds", nargs="+", choices=list(QUERIES), default=["kw", "nl"])
     ap.add_argument("--lambdas", type=float, nargs="+", default=LAMBDAS)
