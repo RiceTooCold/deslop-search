@@ -6,6 +6,8 @@ import pytest
 
 from deslop.eval.rerank import DEPTH, control_candidates, fill, read_run
 from deslop.eval.retrieve import write_run
+from deslop.rerank import fusion
+from deslop.rerank.candidates import load_candidates
 from deslop.rerank.folds import FOLDS, fold_path
 from deslop.rerank.tfidf import Length, Tfidf, main, revert, win_rate, within_family, without_examples
 
@@ -132,12 +134,45 @@ def test_main_scores_each_fold_with_the_model_that_did_not_train_on_it(data):
     ids = {r["doc_id"] for r in scored}
     assert {"6_s1", "6_s1_polish", "6_s1_slop_all", "7_s1_slop_all"} <= ids and not any(d.startswith("0_") for d in ids)
     assert len(ids) == len(scored) == 2 * 3 + 19  # two families and the 19 other passages of BM25's top 20
+    # round 3 chooses λ on fold 4 (q8, q9), scored by the model fitted on folds 0-2
+    tuning = {json.loads(line)["doc_id"] for line in open(data / "quality/tfidf-fold3-tuning.jsonl")}
+    assert {"8_s1", "8_s1_polish", "8_s1_slop_all", "9_s1_slop_all"} <= tuning
+    assert not any(d.startswith(("6_", "7_")) for d in tuning)
 
     run = read_run(data / "runs/tfidf-kw-ctrl.run")
     assert len(run) == 10 and all(len(rows) == 25 + 2 for rows in run.values())
     for i in range(10):
         candidates = [d for d, _ in run[f"q{i}"][:DEPTH + 2]]
         assert candidates[-1] == f"{i}_s1_slop_all"
+
+
+def test_fusion_joins_the_score_files_to_a_reranker(data):
+    """A reranker "rel" ranks every family's slop version first; fused with the score, slop falls below its family."""
+    versions = pd.read_parquet(data / "slop/versions.parquet")
+    versions["quality"] = (versions.version == "polish").astype(int)
+    versions["codes"] = [["Bias"] if v == "slop_all" else [] for v in versions.version]
+    versions.to_parquet(data / "slop/versions.parquet")
+    (data / "queries/qrels_subset_1000.txt").write_text("".join(f"q{i} 0 {i}_s1 1\n" for i in range(10)))
+    for control in (False, True):
+        order = {q: sorted((d for d, _ in rows), key=lambda d: (not d.endswith("_slop_all"), "_s1" not in d))
+                 for q, rows in load_candidates(data, "kw", control).items()}
+        name = "rel-kw" + ("-ctrl" if control else "")
+        write_run(data / "runs" / f"{name}.run", name, list(order), list(order.values()),
+                  [[float(len(r) - i) for i in range(len(r))] for r in order.values()])
+
+    main(["tfidf"], data, kinds=("kw",))
+    report = fusion.main("rel", str(data / "quality/tfidf-fold{k}.jsonl"), data, kinds=("kw",),
+                         tuning=str(data / "quality/tfidf-fold{k}-tuning.jsonl"), lambdas=(0.5, 1.0, 3.0))
+    control = report["rel-tfidf-kw-ctrl"]
+    assert control.loc["λ = 0", "pairwise accuracy[non-slop>slop]"] == 0.0
+    assert control.loc["λ chosen per round", "pairwise accuracy[non-slop>slop]"] == 1.0
+    assert (control.loc["λ chosen per round", "quality-biased nDCG@10"]
+            > control.loc["λ = 0", "quality-biased nDCG@10"])
+    run = read_run(data / "runs/rel-tfidf-kw-ctrl.run")
+    assert len(run) == 10
+    for i in range(10):
+        assert {d for d, _ in run[f"q{i}"][:2]} == {f"{i}_s1", f"{i}_s1_polish"}
+    assert len(read_run(data / "runs/rel-tfidf-kw.run")["q0"]) == 25  # the 20 candidates, then BM25's rest
 
 
 def test_noex_variant_scores_slop_without_the_prompt_examples(data):

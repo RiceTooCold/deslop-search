@@ -6,8 +6,14 @@ Run: uv run python -m deslop.rerank.tfidf [variant ...] [--explain] [--data DIR]
   tuned on the test folds.
 - per variant and fold: <data>/quality/<variant>-fold<k>.jsonl, one line per candidate of that fold's queries
   (doc_id, sha256 of the text, score; higher is better: deslop.eval.quality's format).
+- per variant and fold, for choosing λ: <data>/quality/<variant>-fold<k>-tuning.jsonl, the candidates of fold
+  (k+1) mod 5's queries scored by a model fitted on the three folds that are neither, so that no query is scored
+  by a model that trained on it.
 - per variant and kind of query: <data>/runs/<variant>-<kind>-ctrl.run, the control candidates ranked by the score
   alone, as the W4 quality signals are (adr/0008).
+- step 2, the score joined to a relevance reranker, is deslop.rerank.fusion on these files (qwen3 or luna):
+  uv run python -m deslop.rerank.fusion qwen3 "data/quality/tfidf-fold{k}.jsonl" \
+      --tuning "data/quality/tfidf-fold{k}-tuning.jsonl"
 - variants: tfidf is the method. The others are controls: length ranks shorter passages first; tfidf-top300 keeps the
   300 most frequent words of the training folds; tfidf-drop<n> fits, removes the n words with the largest weights
   towards slop, and fits again.
@@ -108,6 +114,12 @@ def fit(variant, dataset, train):
     return VARIANTS[variant.removesuffix(NO_EXAMPLES)]().fit(rows.text.tolist(), rows.slop.to_numpy())
 
 
+def candidate_scores(variant, dataset, text, cands, train, queries):
+    """doc_id -> score of every candidate of the queries, from a model fitted on the families of the train queries."""
+    ids = list(dict.fromkeys(d for by_query in cands.values() for q in queries for d, _ in by_query[q]))
+    return dict(zip(ids, fit(variant, dataset, train).score([text[d] for d in ids])))
+
+
 def write_scores(path, scores, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
@@ -155,10 +167,12 @@ def main(variants, data, kinds=tuple(QUERIES), explain=False):
         ranked, family_scores, auc, alarms_family, alarms_other = {kind: {} for kind in kinds}, {}, [], [], []
         for k in range(FOLDS):
             train, test = split(folds, k)
-            scorer = fit(variant, dataset, train)
-            ids = list(dict.fromkeys(d for kind in kinds for q in test for d, _ in cands[kind][q]))
-            scores = dict(zip(ids, scorer.score([text[d] for d in ids])))
+            scores = candidate_scores(variant, dataset, text, cands, train, test)
             write_scores(data / "quality" / f"{variant}-fold{k}.jsonl", scores, text)
+            tuning = set(split(folds, (k + 1) % FOLDS)[1])
+            write_scores(data / "quality" / f"{variant}-fold{k}-tuning.jsonl",
+                         candidate_scores(variant, dataset, text, cands, [q for q in train if q not in tuning], tuning),
+                         text)
             for kind in kinds:
                 for q in test:
                     ranked[kind][q] = sorted(((d, scores[d]) for d, _ in cands[kind][q]), key=lambda x: -x[1])
