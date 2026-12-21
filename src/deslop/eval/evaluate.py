@@ -55,6 +55,9 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
     scores = aggregate(measures, [Qrel(q.query_id, m.doc_id, q.relevance) for q in relevant for m in family[q]], run)
     quality = [Qrel(q.query_id, m.doc_id, int(m.quality)) for q in relevant for m in family[q]]
     scores["quality-biased nDCG@10"] = aggregate([nDCG @ 10], quality, run)["nDCG@10"]
+    # every relevant doc gains 1 over irrelevant ones, so slop pushed below them costs score
+    plus_one = [q._replace(relevance=q.relevance + 1) for q in quality]
+    scores["quality-biased nDCG@10 (+1)"] = aggregate([nDCG @ 10], plus_one, run)["nDCG@10"]
 
     ranked = defaultdict(list)
     for d in run:  # canonical order
@@ -66,6 +69,9 @@ def evaluate(run_path, qrels_path, versions_path=None, measures=DEFAULT_MEASURES
     scores["pairwise accuracy"] = accuracy([p for p in ordered if p[1].quality > p[2].quality], score)
     main = [p for p in ordered if not is_slop(p[1]) and is_slop(p[2])]
     scores["pairwise accuracy[non-slop>slop]"] = accuracy(main, score)
+    for a, b in [("original", "slop"), ("polish", "slop"), ("original", "polish")]:
+        pairs = [p for p in ordered if kind(p[1]) == a and kind(p[2]) == b]
+        scores[f"pairwise accuracy[{a}>{b}]"] = accuracy(pairs, score)
     for code in sorted({c for *_, b in main for c in b.codes}):
         scores[f"pairwise accuracy[non-slop>slop, {code}]"] = accuracy([p for p in main if code in p[2].codes], score)
 
@@ -91,6 +97,10 @@ def parse_measure(text):
 
 def is_slop(version):
     return version.version.startswith(SLOP_PREFIX)
+
+
+def kind(version):
+    return "slop" if is_slop(version) else version.version
 
 
 def aggregate(measures, qrels, run):

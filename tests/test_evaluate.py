@@ -91,6 +91,10 @@ def test_quality_metrics(tmp_path):
     dcg = 4 + 5 / math.log2(3) + 5 / 2 + 5 / math.log2(6)
     idcg = 5 + 5 / math.log2(3) + 5 / 2 + 4 / math.log2(5)
     assert scores["quality-biased nDCG@10"] == pytest.approx(dcg / idcg / 2)
+    # +1: family gains 5, 6, 6, 0 (x_s1 is not q1's), 6; ideal 6, 6, 6, 5, 1
+    dcg = 5 + 6 / math.log2(3) + 6 / 2 + 6 / math.log2(6)
+    idcg = 6 + 6 / math.log2(3) + 6 / 2 + 5 / math.log2(5) + 1 / math.log2(6)
+    assert scores["quality-biased nDCG@10 (+1)"] == pytest.approx(dcg / idcg / 2)
     assert scores["slop@10"] == pytest.approx((2 / 5 + 1 / 3) / 2)
     # grade-5 docs a, a_p, a_g all lose to a_s1 and beat the absent a_s2; a_s1 beats a_s2; (b, b_s1) both absent
     assert scores["pairwise accuracy"] == pytest.approx(4 / 7)
@@ -125,6 +129,9 @@ def test_ties_count_half_and_do_not_favor_versions(tmp_path):
     run = "q1 Q0 a_polish 1 2 x\nq1 Q0 a 2 1 x\nq1 Q0 a_slop_all 3 1 x\n"
     scores, _ = evaluate(*write(tmp_path, run, "q1 0 a 1\n"), tmp_path / "versions.parquet")
     assert scores["pairwise accuracy[non-slop>slop]"] == pytest.approx((0.5 + 1) / 2)
+    assert scores["pairwise accuracy[original>slop]"] == pytest.approx(0.5)
+    assert scores["pairwise accuracy[polish>slop]"] == pytest.approx(1.0)
+    assert scores["pairwise accuracy[original>polish]"] == pytest.approx(0.0)
     # original tied with polish: no source bias, whichever id sorts first
     run = "q1 Q0 a 1 2 x\nq1 Q0 a_polish 2 2 x\nq1 Q0 a_slop_all 3 1 x\n"
     scores, _ = evaluate(*write(tmp_path, run, "q1 0 a 1\n"), tmp_path / "versions.parquet")
