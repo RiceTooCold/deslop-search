@@ -1,7 +1,7 @@
 """Method 2, advanced version (#37): a slop score from the text alone, a fine-tuned encoder that learns to rank the
 versions of a family.
 Run: uv run python -m deslop.rerank.encoder [fold ...] [--max-tokens N] [--epochs N] [--beta B] [--limit N]
-     [--noex] [--runs-only] [--kinds KIND ...] [--data DIR] [--models DIR]
+     [--noex] [--load] [--runs-only] [--kinds KIND ...] [--data DIR] [--models DIR]
      (default every fold, 1,536 tokens, 3 epochs, beta 1, every kind of query, data/, <data>/models/)
 - model: answerdotai/ModernBERT-base with one output over the mean of its token vectors; higher is better. It reads up
   to 8,192 tokens; 1,536 holds every family member (at most 800 words, adr/0005), where W4's rerankers stop at 512
@@ -13,13 +13,18 @@ Run: uv run python -m deslop.rerank.encoder [fold ...] [--max-tokens N] [--epoch
   worse (#37). Gradients add up over --accumulate families before each update.
 - the epoch kept is the one with the best pairwise accuracy[non-slop>slop] (adr/0007) on the validation families.
 - per round: <data>/quality/<name>-fold<k>.jsonl, a score for every control candidate of fold k's queries (doc_id,
-  sha256 of the text, score: deslop.eval.quality's format), and the weights in <models>/<name>-fold<k>/. name is
+  sha256 of the text, score: deslop.eval.quality's format); <data>/quality/<name>-fold<k>-tune.jsonl, the same for
+  fold (k+1) mod 5, the fold the round chose its epoch on, so deslop.rerank.fusion can choose λ without the test fold:
+  fusion <relevance> 'data/quality/<name>-fold{k}.jsonl' --tuning 'data/quality/<name>-fold{k}-tune.jsonl';
+  and the weights in <models>/<name>-fold<k>/. name is
   encoder, or encoder-<N> with --max-tokens N other than 1,536 (#37 asks what the second half of a long passage adds:
   run it with 512), followed by -noex with --noex.
 - --noex (#36's -noex): trained and scored on slop versions without the wording the slop prompt handed the model:
   every recorded edit (<data>/slop/slop_spans.parquet) that holds an example phrase of the prompt is put back to the
   source wording. The doc_ids stay, so the run is evaluated like any other; the sha256 in the score files is of the
   text that was scored.
+- --load: no training; each round scores with the weights in <models>/<name>-fold<k>/ and writes the same score
+  files, for W4's runs (#37: inference only) and for rounds trained before the -tune files existed.
 - once all five folds have scores: <data>/runs/<name>-<kind>-ctrl.run, the control candidates ranked by the score
   alone, as the W4 quality signals are (adr/0008). Rounds can run on different machines: put the score files in one
   <data>/quality/ and run with --runs-only.
@@ -96,6 +101,15 @@ def load_model(name):
     model = AutoModelForSequenceClassification.from_pretrained(name, num_labels=1, classifier_pooling="mean",
                                                                attn_implementation="sdpa", dtype="float32")
     return tokenizer, model
+
+
+def load_trained(path):
+    """(tokenizer, model) as a round saved them, on the device."""
+    from transformers import AutoModelForSequenceClassification, AutoTokenizer
+
+    tokenizer = AutoTokenizer.from_pretrained(path)
+    model = AutoModelForSequenceClassification.from_pretrained(path, attn_implementation="sdpa", dtype="float32")
+    return tokenizer, model.to(device())
 
 
 def load_dataset(data, noex=False):
@@ -291,6 +305,10 @@ def score_path(data, name, k):
     return data / "quality" / f"{name}-fold{k}.jsonl"
 
 
+def tuning_path(data, name, k):
+    return data / "quality" / f"{name}-fold{k}-tune.jsonl"
+
+
 def write_scores(path, scores, text):
     path.parent.mkdir(parents=True, exist_ok=True)
     with open(path, "w") as f:
@@ -304,28 +322,41 @@ def read_scores(path):
         return {r["doc_id"]: r["score"] for r in map(json.loads, f)}
 
 
-def run_round(data, k, folds, dataset, cands, settings, models):
+def score_queries(data, query_ids, cands, dataset, model, tokenizer, settings, path):
+    """Scores every control candidate of these queries into path; returns how many."""
+    ids = list(dict.fromkeys(d for c in cands.values() for q in query_ids for d, _ in c[q]))
+    text = candidate_texts(data, ids, dataset)
+    scores = dict(zip(ids, score_texts(model, tokenizer, [text[d] for d in ids], settings.max_tokens, settings.batch)))
+    write_scores(path, scores, text)
+    return len(ids)
+
+
+def run_round(data, k, folds, dataset, cands, settings, models, load=False):
     train_q, test_q = split(folds, k)
     val_fold = (k + 1) % FOLDS
     val_q = [q for q in train_q if folds[q] == val_fold]
     train_q = [q for q in train_q if folds[q] != val_fold]
     if settings.limit:
         train_q, val_q, test_q = (qs[:settings.limit] for qs in (train_q, val_q, test_q))
-    print(f"round {k}: train on {len(train_q)} families, validate on {len(val_q)} of fold {val_fold}, "
-          f"test on {len(test_q)} of fold {k}", flush=True)
-    start = time.time()
-    tokenizer, model, epoch, acc = train(families(dataset, train_q), families(dataset, val_q), settings)
-    trained = time.time()
-    ids = list(dict.fromkeys(d for c in cands.values() for q in test_q for d, _ in c[q]))
-    text = candidate_texts(data, ids, dataset)
-    scores = dict(zip(ids, score_texts(model, tokenizer, [text[d] for d in ids], settings.max_tokens, settings.batch)))
-    path = score_path(data, settings.name, k)
-    write_scores(path, scores, text)
     out = models / f"{settings.name}-fold{k}"
-    model.save_pretrained(out)
-    tokenizer.save_pretrained(out)
-    print(f"round {k}: kept epoch {epoch} (validation accuracy {acc:.3f}); trained in {(trained - start) / 60:.1f} "
-          f"min, scored {len(ids)} candidates in {(time.time() - trained) / 60:.1f} min -> {path}, {out}", flush=True)
+    start = time.time()
+    if load:
+        print(f"round {k}: the weights in {out}", flush=True)
+        tokenizer, model = load_trained(out)
+        done = "loaded"
+    else:
+        print(f"round {k}: train on {len(train_q)} families, validate on {len(val_q)} of fold {val_fold}, "
+              f"test on {len(test_q)} of fold {k}", flush=True)
+        tokenizer, model, epoch, acc = train(families(dataset, train_q), families(dataset, val_q), settings)
+        model.save_pretrained(out)
+        tokenizer.save_pretrained(out)
+        done = f"kept epoch {epoch} (validation accuracy {acc:.3f}); trained in {(time.time() - start) / 60:.1f} min"
+    scored = time.time()
+    path, tune = score_path(data, settings.name, k), tuning_path(data, settings.name, k)
+    n = score_queries(data, test_q, cands, dataset, model, tokenizer, settings, path)
+    n_tune = score_queries(data, val_q, cands, dataset, model, tokenizer, settings, tune)
+    print(f"round {k}: {done}, scored {n} candidates of fold {k} and {n_tune} of fold {val_fold} in "
+          f"{(time.time() - scored) / 60:.1f} min -> {path}, {tune}, {out}", flush=True)
 
 
 def report(dataset, folds, scores_of):
@@ -362,7 +393,7 @@ def write_runs(data, folds, name, kinds):
         print(f"{name}: {len(ranked)} queries -> {save_run(data, name, kind, ranked, control=True)}", flush=True)
 
 
-def main(data, ks, settings, models, kinds=tuple(QUERIES), runs_only=False):
+def main(data, ks, settings, models, kinds=tuple(QUERIES), runs_only=False, load=False):
     folds = load_folds(data)
     dataset = load_dataset(data, settings.noex)
     if not runs_only:
@@ -371,7 +402,7 @@ def main(data, ks, settings, models, kinds=tuple(QUERIES), runs_only=False):
         print(f"{platform.platform()}, torch {torch.__version__} on {device()}; {settings}", flush=True)
         cands = {kind: load_candidates(data, kind, control=True) for kind in kinds}
         for k in ks:
-            run_round(data, k, folds, dataset, cands, settings, models)
+            run_round(data, k, folds, dataset, cands, settings, models, load)
             release_memory()
     done = [k for k in range(FOLDS) if score_path(data, settings.name, k).exists()]
     result = report(dataset, folds, {k: read_scores(score_path(data, settings.name, k)) for k in done})
@@ -397,6 +428,7 @@ if __name__ == "__main__":
     ap.add_argument("--no-checkpointing", action="store_true", help="faster, but needs much more memory")
     ap.add_argument("--limit", type=int, default=0, help="the first N queries of each part: a timing run")
     ap.add_argument("--noex", action="store_true", help="slop versions without the slop prompt's example phrases")
+    ap.add_argument("--load", action="store_true", help="no training: score with the weights each round saved")
     ap.add_argument("--runs-only", action="store_true", help="write the runs from the score files of all 5 folds")
     ap.add_argument("--kinds", nargs="+", default=list(QUERIES), choices=list(QUERIES))
     ap.add_argument("--model", default=Settings.model)
@@ -405,4 +437,4 @@ if __name__ == "__main__":
     a = ap.parse_args()
     s = Settings(a.model, a.max_tokens, a.epochs, a.lr, a.beta, a.accumulate, a.batch, not a.no_checkpointing, a.limit,
                  noex=a.noex)
-    main(a.data, a.folds, s, a.models or a.data / "models", a.kinds, a.runs_only)
+    main(a.data, a.folds, s, a.models or a.data / "models", a.kinds, a.runs_only, a.load)

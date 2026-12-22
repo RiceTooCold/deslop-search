@@ -21,23 +21,15 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from deslop.eval.retrieve import device
 from deslop.rerank.encoder import (MAX_TOKENS, PROMPT_EXAMPLES, Settings, accuracy, families, load_dataset,
-                                   load_spans, read_scores, release_memory, revert, score_path, score_texts, win_rate)
+                                   load_spans, load_trained, read_scores, release_memory, revert, score_path,
+                                   score_texts, win_rate)
 from deslop.rerank.folds import FOLDS, load_folds
 from deslop.slop.prompts import CODES
 
 VARIANTS = {"noex": lambda span: bool(PROMPT_EXAMPLES.search(span.text)),
             **{code: lambda span, code=code: code in span.codes for code in CODES},
             "all codes": lambda span: True}
-
-
-def load_trained(path):
-    from transformers import AutoModelForSequenceClassification, AutoTokenizer
-
-    tokenizer = AutoTokenizer.from_pretrained(path)
-    model = AutoModelForSequenceClassification.from_pretrained(path, attn_implementation="sdpa", dtype="float32")
-    return tokenizer, model.to(device())
 
 
 def cross_family_auc(fams, scores):

@@ -148,6 +148,9 @@ def test_rounds_write_scores_weights_runs_and_the_report(data, monkeypatch):
     for k in range(FOLDS):
         scores = encoder.read_scores(encoder.score_path(data, "encoder-32", k))
         assert set(scores) == {d for q in (f"q{k}", f"q{k + FOLDS}") for d, _ in cands[q]}
+        v = (k + 1) % FOLDS  # the fold the round chose its epoch on
+        tune = encoder.read_scores(encoder.tuning_path(data, "encoder-32", k))
+        assert set(tune) == {d for q in (f"q{v}", f"q{v + FOLDS}") for d, _ in cands[q]}
         assert (data / f"models/encoder-32-fold{k}/config.json").exists()
     run = read_run(data / "runs/encoder-32-kw-ctrl.run")
     assert len(run) == N and all(len(rows) == 100 for rows in run.values())
@@ -169,3 +172,17 @@ def test_limit_scores_one_round_and_writes_no_runs(data, monkeypatch):
     scores = encoder.read_scores(encoder.score_path(data, "encoder-32-limit1", 0))
     assert set(scores) == {d for d, _ in load_candidates(data, "kw", control=True)["q0"]}
     assert not (data / "runs/encoder-32-limit1-kw-ctrl.run").exists()
+
+
+def test_load_scores_with_the_saved_weights_and_trains_nothing(data, monkeypatch):
+    monkeypatch.setattr(encoder, "load_model", tiny_model)
+    settings = encoder.Settings(max_tokens=32, epochs=1, batch=4, checkpointing=False)
+    encoder.main(data, [0], settings, data / "models", kinds=["kw"])
+    trained = encoder.read_scores(encoder.score_path(data, "encoder-32", 0))
+    tune = encoder.read_scores(encoder.tuning_path(data, "encoder-32", 0))
+    encoder.score_path(data, "encoder-32", 0).unlink()
+    encoder.tuning_path(data, "encoder-32", 0).unlink()
+    monkeypatch.setattr(encoder, "train", lambda *a: pytest.fail("--load trained a model"))
+    encoder.main(data, [0], settings, data / "models", kinds=["kw"], load=True)
+    assert encoder.read_scores(encoder.score_path(data, "encoder-32", 0)) == pytest.approx(trained)
+    assert encoder.read_scores(encoder.tuning_path(data, "encoder-32", 0)) == pytest.approx(tune)
