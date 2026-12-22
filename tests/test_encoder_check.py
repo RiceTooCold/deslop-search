@@ -21,6 +21,11 @@ def dataset():
     return d
 
 
+def two_families():
+    b = {"a": "b", "a_polish": "b_polish", "a_slop_all": "b_slop_all", "q1": "q2"}
+    return pd.concat([dataset(), dataset().replace(b)], ignore_index=True)
+
+
 def test_revert_puts_back_the_chosen_edits():
     assert check.revert(SLOP, SPANS, check.VARIANTS["noex"]) == ("He left in 1965. Some admired it.", 2)
     assert check.revert(SLOP, SPANS, check.VARIANTS["Factuality"]) == (SLOP.replace("1965", "1957"), 1)
@@ -46,3 +51,17 @@ def test_summary_reports_how_much_of_the_gap_each_variant_closes():
     assert table.loc["all codes", "edits put back"] == 3
     assert table.loc["Relevance", "gap closed"] == 0.0 and table.loc["Relevance", "edits put back"] == 0
     assert 0 < table.loc["noex", "gap closed"] < 1 and table.loc["noex", "edits put back"] == 2
+
+
+def test_each_family_keeps_the_scores_of_the_round_that_tested_it():
+    d = two_families()
+    fam_a, fam_b = families(d, ["q1"]), families(d, ["q2"])
+    # "a" is also a candidate of one of round 1's queries, and that round's model scored it below every slop version
+    r0 = {"a": 3.0, "a_polish": 3.0, "a_slop_all": 1.0}
+    r1 = {"b": 3.0, "b_polish": 3.0, "b_slop_all": 1.0, "a": -5.0}
+    unchanged = lambda texts: [1.0] * len(texts)  # noqa: E731
+    rounds = [(fams, s, check.check_fold(fams, s, d[d.slop & d.query_id.eq(q)], {}, unchanged))
+              for fams, s, q in [(fam_a, r0, "q1"), (fam_b, r1, "q2")]]
+    table = check.summarize(rounds, d)
+    assert table.loc["as trained", "pairwise accuracy[non-slop>slop]"] == 1.0
+    assert table.loc["noex", "pairwise accuracy[non-slop>slop]"] == 1.0

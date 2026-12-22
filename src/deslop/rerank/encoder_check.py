@@ -21,7 +21,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from deslop.rerank.encoder import (MAX_TOKENS, PROMPT_EXAMPLES, Settings, accuracy, families, load_dataset,
+from deslop.rerank.encoder import (MAX_TOKENS, PROMPT_EXAMPLES, Settings, families, load_dataset,
                                    load_spans, load_trained, read_scores, release_memory, revert, score_path,
                                    score_texts, win_rate)
 from deslop.rerank.folds import FOLDS, load_folds
@@ -39,6 +39,13 @@ def cross_family_auc(fams, scores):
     return win_rate(np.repeat(good, len(bad)), np.tile(bad, len(good)))
 
 
+def pooled_accuracy(scored):
+    """pairwise accuracy[non-slop>slop] (adr/0007) over [(families, scores)], each family with the scores of its own
+    round: a doc can also be a candidate in another fold, where another round's model scored it."""
+    pairs = [(s[f.doc_ids[g]], s[f.doc_ids[b]]) for fams, s in scored for f in fams for g in f.good for b in f.slop]
+    return win_rate(*zip(*pairs))
+
+
 def check_fold(fams, scores, slop_rows, spans, scorer):
     """variant -> (scores with the changed slop versions, edits put back) for one round. scorer: texts -> scores."""
     out = {}
@@ -52,14 +59,12 @@ def check_fold(fams, scores, slop_rows, spans, scorer):
 def summarize(rounds, dataset):
     """rounds: [(fams, scores as trained, check_fold's result)] -> one row per variant."""
     original = dict(zip(dataset.doc_id, dataset.source_doc_id))
-    trained = {d: s for _, scores, _ in rounds for d, s in scores.items()}
     rows = {"as trained": {"edits put back": 0,
-                           "pairwise accuracy[non-slop>slop]": accuracy([f for r in rounds for f in r[0]], trained),
+                           "pairwise accuracy[non-slop>slop]": pooled_accuracy([(fs, s) for fs, s, _ in rounds]),
                            "cross-family AUC": np.mean([cross_family_auc(fams, s) for fams, s, _ in rounds]),
                            "gap closed": 0.0}}
     for variant in VARIANTS:
-        fams = [f for r in rounds for f in r[0]]
-        changed = {d: s for _, _, c in rounds for d, s in c[variant][0].items()}
+        changed = [(fs, c[variant][0]) for fs, _, c in rounds]
         gap = closed = 0.0
         for fs, before, c in rounds:
             after = c[variant][0]
@@ -69,8 +74,8 @@ def summarize(rounds, dataset):
                     gap += before[original[d]] - before[d]
                     closed += after[d] - before[d]
         rows[variant] = {"edits put back": sum(c[variant][1] for _, _, c in rounds),
-                         "pairwise accuracy[non-slop>slop]": accuracy(fams, changed),
-                         "cross-family AUC": np.mean([cross_family_auc(fs, c[variant][0]) for fs, _, c in rounds]),
+                         "pairwise accuracy[non-slop>slop]": pooled_accuracy(changed),
+                         "cross-family AUC": np.mean([cross_family_auc(fs, s) for fs, s in changed]),
                          "gap closed": closed / gap}
     table = pd.DataFrame(rows).T
     return table.astype({"edits put back": int})
