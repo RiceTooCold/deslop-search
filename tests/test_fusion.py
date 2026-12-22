@@ -4,8 +4,7 @@ import math
 import pandas as pd
 import pytest
 
-from deslop.rerank.fusion import (ORIGINAL, POLISH, choose, fuse, main, quality_scores, read_scores, split_pairwise,
-                                  zscore)
+from deslop.rerank.fusion import choose, fuse, main, quality_scores, read_scores, zscore
 
 
 def test_zscore_of_equal_scores_is_zero():
@@ -80,7 +79,7 @@ def test_main_learns_to_push_slop_down(tmp_path):
     ctrl = report["toy-length-kw-ctrl"]
     assert ctrl.loc["λ = 0", "pairwise accuracy[non-slop>slop]"] == 0
     chosen = ctrl.loc["λ chosen per round"]
-    assert chosen["pairwise accuracy[non-slop>slop]"] == 1 and chosen[ORIGINAL] == 1 and chosen[POLISH] == 1
+    assert chosen["pairwise accuracy[non-slop>slop]"] == 1
     run = (data / "runs/toy-length-kw-ctrl.run").read_text().splitlines()
     assert len(run) == 10 * 5 and run[0].split()[-1] == "toy-length-kw-ctrl"
     assert (data / "runs/toy-length-kw.run").exists() and (data / "w5/fusion/toy-length-kw-ctrl.tsv").exists()
@@ -104,16 +103,32 @@ def test_per_round_quality_needs_tuning_scores(tmp_path):
         quality_scores(tmp_path, str(tmp_path / "tfidf-fold{k}.jsonl"), set())
 
 
+def test_per_round_quality_never_favours_slop(tmp_path):
+    """A useless reranker and scores that single out slop: TARGET is higher with slop first than with λ = 0, and a
+    trained score must not be turned around for it."""
+    data, qids, src = toy_data(tmp_path)
+    for i, q in enumerate(qids):
+        docs = [f"x{2 * i}", f"x{2 * i + 1}", src[q], f"{src[q]}_polish", f"{src[q]}_slop_all"]
+        with open(data / "runs/flat-kw-ctrl.run", "a") as f:
+            f.writelines(f"{q} Q0 {d} {r} {10 - r} flat\n" for r, d in enumerate(docs, 1))
+        with open(data / "runs/flat-kw.run", "a") as f:
+            f.writelines(f"{q} Q0 {d} {r} {10 - r} flat\n" for r, d in enumerate(docs[:4], 1))
+    # everything but slop scores the same, so a positive λ only keeps slop last and λ = 0 is chosen on the tie
+    lines = "".join(json.dumps({"doc_id": d, "score": 0.0 if d.endswith("_slop_all") else 1.0}) + "\n"
+                    for d in [d for q in qids for d in (src[q], f"{src[q]}_polish", f"{src[q]}_slop_all")]
+                    + [f"x{j}" for j in range(20)])
+    for k in range(5):
+        (data / f"quality/t-fold{k}.jsonl").write_text(lines)
+    path = str(data / "quality/t-fold{k}.jsonl")
+    free = main("flat", str(data / "quality/t-fold0.jsonl"), data, kinds=("kw",), lambdas=(-3.0, 3.0))
+    assert free["flat-t0-kw-ctrl"].loc["λ chosen per round", "pairwise accuracy[non-slop>slop]"] == 0
+    kept = main("flat", path, data, kinds=("kw",), tuning=path, lambdas=(-3.0, 3.0))["flat-t-kw-ctrl"]
+    assert "λ = -3" not in kept.index
+    assert kept.loc["λ chosen per round", "pairwise accuracy[non-slop>slop]"] == 1
+
+
 def test_missing_quality_scores_are_reported(tmp_path):
     data, _, _ = toy_data(tmp_path)
     (data / "quality/half.jsonl").write_text('{"doc_id": "x0", "score": 1}\n')
     with pytest.raises(ValueError, match="no score"):
         main("toy", "half", data, kinds=("kw",), lambdas=(1.0,))
-
-
-def test_split_pairwise_counts_ties_half_and_skips_pairs_both_missing(tmp_path):
-    data, qids, src = toy_data(tmp_path, n=2)
-    a, b = (src[q] for q in qids)
-    run = {qids[0]: [(a, 2.0), (f"{a}_slop_all", 2.0), (f"{a}_polish", 1.0)],  # tie, then polish below slop
-           qids[1]: [("x0", 1.0)]}  # the whole family is missing: no pair counts
-    assert split_pairwise(run, data) == {ORIGINAL: 0.5, POLISH: 0.0}

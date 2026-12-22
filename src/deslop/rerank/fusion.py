@@ -12,29 +12,30 @@ Run: uv run python -m deslop.rerank.fusion <relevance> <quality> [--suffix S] [-
   - per round (method 2): a path with {k}, the scores of the model that did not train on fold k, plus --tuning, a
     path with {k}, the scores of fold (k+1) mod 5 from the model fitted on the remaining three folds.
 - fused score = z(relevance) + λ·z(quality), z within the query's candidates (0 when they all score the same);
-  λ = 0 is the reranker's own order. LAMBDAS includes negative values: W4 found WQRM and Fast-DetectGPT score slop
-  higher (#13), and the training folds, not a hand-set sign, decide which way a signal points.
-- λ of round k: the highest quality-biased nDCG@10 in the control setting, the smallest |λ| on a tie (the measure
-  of #42; nDCG@10 counts slop versions as relevant, so it falls whenever slop leaves the top 10), on
+  λ = 0 is the reranker's own order.
+  - fixed quality: LAMBDAS includes negative values: W4 found WQRM and Fast-DetectGPT score slop higher (#13), and
+    the training folds, not a hand-set sign, decide which way a signal points.
+  - per-round quality: λ >= 0, because training already fixed the direction. TARGET alone does not: it gives a slop
+    version credit for being on topic, so with a weak reranker it can prefer slop ranked first (#39).
+- λ of round k: the highest TARGET (#39: slop below non-slop, above irrelevant) in the control setting, the smallest
+  |λ| on a tie, on
   - fixed quality (length, W4's signals): the round's 800 training queries (adr/0012);
   - per-round quality: fold (k+1) mod 5 with the --tuning scores.
   Fold k's queries are then ranked with that λ.
 - writes, through save_run (adr/0012), <data>/runs/<method>-<kind>[-ctrl].run with method <relevance><suffix>-<quality
   name>, and <data>/w5/fusion/<run name>.tsv: one row per λ, the metrics over all queries when every round uses it
-  (the relevance-quality trade-off; λ is not chosen from these rows), then the row of the λ chosen per round. Rows
-  add the pairwise accuracy of original > slop and of polish > slop (#35) to adr/0007's metrics.
+  (the relevance-quality trade-off; λ is not chosen from these rows), then the row of the λ chosen per round.
 """
 import argparse
 import json
 import math
 import tempfile
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 
-from deslop.eval.evaluate import accuracy, evaluate
+from deslop.eval.evaluate import evaluate
 from deslop.eval.rerank import fill, read_run
 from deslop.eval.retrieve import QUERIES, write_run
 from deslop.rerank.candidates import load_candidates, save_run
@@ -42,12 +43,12 @@ from deslop.rerank.folds import FOLDS, load_folds, split
 
 POSITIVE = (0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0)  # #42's grid
 LAMBDAS = tuple(sorted({0.0, *POSITIVE, *(-x for x in POSITIVE)}))
-TARGET = "quality-biased nDCG@10"
+TARGET = "quality-biased nDCG@10 (+1)"
 MEASURES = "nDCG@10 RR@10 R@20"
 QRELS, VERSIONS = "queries/qrels_subset_1000.txt", "slop/versions.parquet"
-ORIGINAL, POLISH = "pairwise accuracy[original>slop]", "pairwise accuracy[polish>slop]"
-SHOWN = ["nDCG@10", "RR@10", "R@20", "pairwise accuracy[non-slop>slop]", ORIGINAL, POLISH, "source bias (Relative Δ)",
-         TARGET, "slop@10"]
+SHOWN = ["nDCG@10", "RR@10", "R@20", "pairwise accuracy[non-slop>slop]", "pairwise accuracy[original>slop]",
+         "pairwise accuracy[polish>slop]", "pairwise accuracy[original>polish]", "source bias (Relative Δ)",
+         "quality-biased nDCG@10", TARGET, "slop@10"]
 
 
 def zscore(x):
@@ -131,44 +132,17 @@ def check_coverage(scores, rel, queries, what):
         raise ValueError(f"{what} has no score for {len(missing)} candidates, e.g. {missing[:3]}")
 
 
-def split_pairwise(run, data):
-    """The pairwise accuracy of original > slop and of polish > slop: the pairs of
-    pairwise accuracy[non-slop>slop] split by the better doc, scored by deslop.eval.evaluate's own accuracy() so
-    ties and missing docs follow its rules (adr/0007, 0011). run: query_id -> [(doc_id, score)]; the qrels give each
-    query's source passage. Not part of deslop.eval.evaluate; #39 may move it there."""
-    versions = pd.read_parquet(data / VERSIONS, columns=["doc_id", "source_doc_id", "version"])
-    by_source = {}
-    for v in versions.itertuples(index=False):
-        by_source.setdefault(v.source_doc_id, []).append(v)
-    sources = {}
-    for line in (data / QRELS).read_text().splitlines():
-        q, _, d, rel = line.split()
-        if int(rel) > 0:
-            sources.setdefault(q, []).append(d)
-    pairs = {ORIGINAL: [], POLISH: []}
-    score = {}
-    for q, rows in run.items():
-        score.update(((q, d), s) for d, s in rows)
-        for s in sources.get(q, []):
-            fam = by_source.get(s, [])
-            for slop in (v.doc_id for v in fam if v.version.startswith("slop_")):
-                for key, better in [(ORIGINAL, s)] + [(POLISH, v.doc_id) for v in fam if v.version == "polish"]:
-                    pairs[key].append((q, SimpleNamespace(doc_id=better), SimpleNamespace(doc_id=slop)))
-    return {k: accuracy(v, score) for k, v in pairs.items()}
-
-
 def measure(folder, data, ranked, first_stage):
-    """adr/0007's metrics plus split_pairwise of query_id -> [(doc_id, score)], filled with the first stage as a
-    saved run is."""
+    """deslop.eval.evaluate's metrics of query_id -> [(doc_id, score)], filled with the first stage as a saved run is."""
     rows = {q: fill(r, first_stage[q]) for q, r in ranked.items()}
     path = Path(folder) / "fused.run"
     write_run(path, "fused", list(rows), [[d for d, _ in r] for r in rows.values()],
               [[s for _, s in r] for r in rows.values()])
-    return {**evaluate(path, data / QRELS, data / VERSIONS, MEASURES)[0], **split_pairwise(rows, data)}
+    return evaluate(path, data / QRELS, data / VERSIONS, MEASURES)[0]
 
 
 def main(relevance, quality, data, kinds=("kw", "nl"), suffix="", tuning=None, lambdas=LAMBDAS):
-    lambdas = tuple(sorted({0.0, *lambdas}))
+    lambdas = tuple(sorted({0.0, *(lam for lam in lambdas if lam >= 0 or not tuning)}))
     folds = load_folds(data)
     rel = {(kind, control): relevance_scores(data, relevance, kind, control, suffix)
            for kind in kinds for control in (False, True)}
@@ -214,8 +188,7 @@ def main(relevance, quality, data, kinds=("kw", "nl"), suffix="", tuning=None, l
                         for lam in lambdas}
                 ranked = {q: fuse(scored[q], per_round[folds[q]], chosen[folds[q]]) for q in folds}
                 path = save_run(data, method, kind, ranked, control)
-                rows["λ chosen per round"] = {**evaluate(path, data / QRELS, data / VERSIONS, MEASURES)[0],
-                                              **split_pairwise(read_run(path), data)}
+                rows["λ chosen per round"] = evaluate(path, data / QRELS, data / VERSIONS, MEASURES)[0]
                 table = pd.DataFrame(rows).T[SHOWN]
                 table.to_csv(out / f"{path.stem}.tsv", sep="\t", float_format="%.4f", index_label="λ")
                 report[path.stem] = table
