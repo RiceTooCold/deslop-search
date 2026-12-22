@@ -1,6 +1,7 @@
 import json
 from types import SimpleNamespace
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -9,7 +10,8 @@ from deslop.eval.retrieve import write_run
 from deslop.rerank import fusion
 from deslop.rerank.candidates import load_candidates
 from deslop.rerank.folds import FOLDS, fold_path
-from deslop.rerank.tfidf import Length, Tfidf, main, revert, win_rate, within_family, without_examples
+from deslop.rerank.tfidf import Tfidf
+from deslop.rerank.tfidf_check import Length, TfidfDrop, main, revert, without_examples
 
 GOOD = ["the river rises in the hills north of town {i}", "it was built in 19{i:02d} by the county council"]
 SLOP = "therefore the river is widely regarded as remarkable near town {i}"
@@ -30,34 +32,21 @@ def test_tfidf_scores_slop_below_the_rest():
 
 def test_drop_removes_the_words_that_point_most_to_slop():
     train, labels = texts()
-    full = Tfidf().fit(train, labels).weights()
-    kept = Tfidf(drop=3).fit(train, labels).weights()
-    removed = set(full) - set(kept)
-    assert len(removed) == 3 and set(kept) < set(full)
+    weights = Tfidf().fit(train, labels).model.coef_[0]
+    dropped = TfidfDrop(3).fit(train, labels)
+    assert len(dropped.keep) == len(weights) - 3 == dropped.model.coef_.shape[1]
     # several slop words tie for the largest weight here, so compare weights instead of naming the three
-    assert min(full[w] for w in removed) >= max(full[w] for w in kept) - 1e-9
+    assert np.delete(weights, dropped.keep).min() >= weights[dropped.keep].max() - 1e-9
 
 
 def test_max_features_keeps_the_most_frequent_words():
     train, labels = texts()
-    assert len(Tfidf(max_features=5).fit(train, labels).weights()) == 5
+    assert Tfidf(max_features=5).fit(train, labels).model.coef_.shape == (1, 5)
 
 
 def test_length_prefers_the_shorter_text():
     short, long = Length().fit([], []).score(["one two three", "one two three four's five"])
     assert (short, long) == (-3.0, -5.0)
-
-
-def test_win_rate_counts_a_tie_as_half():
-    assert win_rate([2, 1, 0], [1, 1, 1]) == 0.5
-
-
-def test_within_family_compares_the_versions_of_each_family():
-    dataset = pd.DataFrame({"doc_id": ["a", "a_polish", "a_slop_all", "b", "b_polish", "b_slop_all"],
-                            "source_doc_id": ["a"] * 3 + ["b"] * 3,
-                            "version": ["original", "polish", "slop_all"] * 2})
-    scores = {"a": 3.0, "a_polish": 2.0, "a_slop_all": 1.0, "b": 1.0, "b_polish": 1.0, "b_slop_all": 2.0}
-    assert within_family(dataset, scores) == {"original > slop": 0.5, "polish > slop": 0.5, "original > polish": 0.75}
 
 
 def test_revert_puts_back_the_edits_of_one_code():
@@ -79,8 +68,8 @@ def test_without_examples_puts_back_only_the_edits_that_copy_the_prompt():
                             SimpleNamespace(text="Therefore, he", source_text="He", codes=["Coherence"]),
                             SimpleNamespace(text="It is widely regarded as a classic.", source_text="Some admired it.",
                                             codes=["Bias"])]}
-    plain, n = without_examples(dataset, spans)
-    assert n == 2 and plain.text.tolist() == [dataset.text[0], "He left in 1965. Some admired it."]
+    plain = without_examples(dataset, spans)
+    assert plain.text.tolist() == [dataset.text[0], "He left in 1965. Some admired it."]
     assert dataset.text[1].startswith("Therefore")  # the dataset passed in is left as it was
 
 
@@ -126,9 +115,8 @@ def data(tmp_path):
 
 def test_main_scores_each_fold_with_the_model_that_did_not_train_on_it(data):
     report = main(["tfidf", "length"], data, kinds=("kw",))
-    assert report["tfidf"]["original > slop"] == report["tfidf"]["polish > slop"] == 1.0
-    assert report["tfidf"]["AUC"] == 1.0
-    assert report["length"]["original > slop"] == 1.0 and report["length"]["original > polish"] == 1.0
+    assert report.loc["tfidf", "cross-family AUC"] == report.loc["length", "cross-family AUC"] == 1.0
+    assert report.loc["tfidf", "ordinary passages flagged at 90% slop caught"] == 0.0
 
     scored = [json.loads(line) for line in open(data / "quality/tfidf-fold3.jsonl")]
     ids = {r["doc_id"] for r in scored}
@@ -178,7 +166,7 @@ def test_fusion_joins_the_score_files_to_a_reranker(data):
 def test_noex_variant_scores_slop_without_the_prompt_examples(data):
     report = main(["tfidf-noex"], data, kinds=("kw",))
     # the whole slop sentence is one edit that holds "therefore": put back, a slop version reads like its original
-    assert report["tfidf-noex"]["original > slop"] == 0.5
+    assert report.loc["tfidf-noex", "cross-family AUC"] < 1.0
     scored = {r["doc_id"]: r for r in map(json.loads, open(data / "quality/tfidf-noex-fold0.jsonl"))}
     assert scored["0_s1_slop_all"]["score"] == scored["0_s1"]["score"]
     assert scored["0_s1_slop_all"]["sha256"] != scored["0_s1"]["sha256"]  # the text scored keeps the edit's space
