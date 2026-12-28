@@ -28,7 +28,6 @@ Run: uv run python -m deslop.rerank.fusion <relevance> <quality> [--suffix S] [-
   (the relevance-quality trade-off; λ is not chosen from these rows), then the row of the λ chosen per round.
 """
 import argparse
-import json
 import math
 import tempfile
 from pathlib import Path
@@ -41,6 +40,7 @@ from deslop.eval.rerank import fill, read_run
 from deslop.eval.retrieve import QUERIES, write_run
 from deslop.rerank.candidates import load_candidates, save_run
 from deslop.rerank.folds import FOLDS, load_folds, split
+from deslop.rerank.slop_score import read_scores
 
 POSITIVE = (0.1, 0.2, 0.3, 0.5, 0.75, 1.0, 1.5, 2.0, 3.0, 5.0)  # #42's grid
 LAMBDAS = tuple(sorted({0.0, *POSITIVE, *(-x for x in POSITIVE)}))
@@ -85,17 +85,6 @@ def relevance_scores(data, name, kind, control, suffix=""):
         if missing := [d for d, _ in cands if d not in scored]:
             raise ValueError(f"{q}: {path.name} has no score for {missing}")
         out[q] = [(d, scored[d]) for d, _ in cands]
-    return out
-
-
-def read_scores(path):
-    """doc_id -> score from a jsonl file of {"doc_id", "score", ...} objects (other fields ignored)."""
-    out = {}
-    with open(path) as f:
-        for line in f:
-            if line.strip():
-                r = json.loads(line)
-                out[r["doc_id"]] = float(r["score"])
     return out
 
 

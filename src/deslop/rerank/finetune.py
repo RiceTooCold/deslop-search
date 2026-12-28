@@ -14,7 +14,8 @@ Run: uv run python -m deslop.rerank.finetune [--folds K ...] [--alpha A] [--beta
 - passages are cut at 512 tokens, as W4's MiniLM reads them; AdamW, lr LR, GROUPS_PER_STEP groups per step, seeded.
   --epochs 0 leaves the base model, whose runs equal W4's minilm runs.
 - writes <data>/models/ft-minilm/fold<k>/ (--load reads them instead of training) and, through save_run,
-  <data>/runs/ft-minilm-<kind>[-ctrl].run over the test queries of the folds run (all five: the 1,000 queries).
+  <data>/runs/ft-minilm-<kind>[-ctrl].run over the 1,000 queries. A run of only some folds, or of a trial, gets a name
+  of its own (run_name), so it never replaces that one; after training folds separately, --load writes it.
 - --limit N trains on the first N training queries only and saves no model: a trial to time the training.
 - --validate tunes without the test fold (adr/0012): round k trains on the three folds other than k and
   (k + 1) mod 5, scores fold (k + 1) mod 5, saves no model, and names its runs ft-minilm-val-a<α>-b<β>-n<N>.
@@ -124,9 +125,18 @@ def train(encoder, groups, text, alpha, beta, epochs, rng):
     encoder.eval()
 
 
+def run_name(folds_run, limit=0, epochs=1, load=False):
+    """ft-minilm for the method over every fold; otherwise what sets the run apart is in the name."""
+    name = METHOD
+    if not load:
+        name += (f"-limit{limit}" if limit else "") + ("-untrained" if not epochs else "")
+    return name if set(folds_run) == set(range(FOLDS)) else f"{name}-fold{''.join(map(str, sorted(folds_run)))}"
+
+
 def main(data, folds_run, alpha, beta, negatives, epochs, limit, load, validate):
     torch.manual_seed(SEED)
-    method = f"{METHOD}-val-a{alpha:g}-b{beta:g}-n{negatives}" if validate else METHOD
+    method = f"{METHOD}-val-a{alpha:g}-b{beta:g}-n{negatives}" if validate else run_name(
+        folds_run, limit, epochs, load)
     folds = load_folds(data)
     fam = query_family(data)
     docs = load_index(data)

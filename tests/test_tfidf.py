@@ -10,8 +10,9 @@ from deslop.eval.retrieve import write_run
 from deslop.rerank import fusion
 from deslop.rerank.candidates import load_candidates
 from deslop.rerank.folds import FOLDS, fold_path
+from deslop.rerank.slop_score import revert, without_examples
 from deslop.rerank.tfidf import Tfidf
-from deslop.rerank.tfidf_check import Length, TfidfDrop, main, revert, without_examples
+from deslop.rerank.tfidf_check import Length, TfidfDrop, main
 
 GOOD = ["the river rises in the hills north of town {i}", "it was built in 19{i:02d} by the county council"]
 SLOP = "therefore the river is widely regarded as remarkable near town {i}"
@@ -68,7 +69,8 @@ def test_without_examples_puts_back_only_the_edits_that_copy_the_prompt():
                             SimpleNamespace(text="Therefore, he", source_text="He", codes=["Coherence"]),
                             SimpleNamespace(text="It is widely regarded as a classic.", source_text="Some admired it.",
                                             codes=["Bias"])]}
-    plain = without_examples(dataset, spans)
+    plain, n = without_examples(dataset, spans)
+    assert n == 2
     assert plain.text.tolist() == [dataset.text[0], "He left in 1965. Some admired it."]
     assert dataset.text[1].startswith("Therefore")  # the dataset passed in is left as it was
 

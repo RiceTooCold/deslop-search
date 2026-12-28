@@ -128,7 +128,7 @@ def test_pair_rates_count_a_tie_as_half():
 
 def test_training_puts_slop_last_and_keeps_original_and_polish_close(data, monkeypatch):
     monkeypatch.setattr(encoder, "load_model", tiny_model)
-    dataset, queries = encoder.load_dataset(data), [f"q{i}" for i in range(N)]
+    dataset, queries = encoder.training_dataset(data), [f"q{i}" for i in range(N)]
     settings = encoder.Settings(max_tokens=32, epochs=3, lr=3e-3, accumulate=2, batch=4, checkpointing=False)
     tokenizer, model, _, _ = encoder.train(encoder.families(dataset, queries[:6]),
                                            encoder.families(dataset, queries[6:8]), settings)

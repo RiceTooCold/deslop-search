@@ -35,12 +35,9 @@ Run: uv run python -m deslop.rerank.encoder [fold ...] [--max-tokens N] [--epoch
   the share of other candidates (ordinary passages) that score as low as slop.
 """
 import argparse
-import hashlib
-import json
 import math
 import platform
 import random
-import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -52,14 +49,11 @@ from deslop.eval.evaluate import POLISH, SLOP_PREFIX
 from deslop.eval.retrieve import QUERIES, device
 from deslop.rerank.candidates import load_candidates, save_run
 from deslop.rerank.folds import FOLDS, load_folds, split
+from deslop.rerank.slop_score import (CAUGHT, PROMPT_EXAMPLES, load_dataset, load_spans, read_scores, without_examples,
+                                      write_scores)
 
 MODEL = "answerdotai/ModernBERT-base"
 MAX_TOKENS = 1536
-CAUGHT = 0.9  # the share of slop a threshold catches when counting other candidates as low as slop, as in #36
-# the phrases deslop.slop.prompts quotes as examples of an edit, as #36 (deslop.rerank.tfidf) defines them;
-# import them from there once it is on main
-PROMPT_EXAMPLES = re.compile(r"\btherefore\b|\bwidely\s+regarded\b|\buniversally\b"
-                             r"|\baccording to\b[^.]{0,40}\bhistorian\b|\bhistorian\b[^.]{0,60}\buniversity\b", re.I)
 
 
 @dataclass
@@ -112,44 +106,14 @@ def load_trained(path):
     return tokenizer, model.to(device())
 
 
-def load_dataset(data, noex=False):
-    d = pd.read_parquet(data / "slop/dataset.parquet",
-                        columns=["doc_id", "source_doc_id", "query_id", "version", "text"])
-    d["slop"] = d.version.str.startswith(SLOP_PREFIX)
+def training_dataset(data, noex=False):
+    d = load_dataset(data)
     if noex:
         d, n = without_examples(d, load_spans(data))
         held = d.text[d.slop].str.contains(PROMPT_EXAMPLES).sum()
         print(f"-noex: {n} edits that copy an example phrase of the slop prompt put back; "
               f"{held} slop versions still hold one outside a recorded edit", flush=True)
     return d
-
-
-def load_spans(data):
-    """doc_id of a slop version -> its recorded edits."""
-    spans = pd.read_parquet(data / "slop/slop_spans.parquet", columns=["doc_id", "text", "codes", "source_text"])
-    spans["source_text"] = spans.source_text.fillna("")  # an inserted span has no source wording
-    return {d: list(g.itertuples(index=False)) for d, g in spans.groupby("doc_id")}
-
-
-def revert(text, spans, chosen=lambda span: True):
-    """A slop version with the chosen edits put back to the source wording. Returns the text and how many edits
-    were put back; pure deletions have no text to find and stay."""
-    n = 0
-    for s in spans:
-        if chosen(s) and s.text and s.text in text:
-            text = text.replace(s.text, s.source_text, 1)
-            n += 1
-    return text, n
-
-
-def without_examples(dataset, spans):
-    """The dataset with every edit that holds an example phrase of the slop prompt put back, and how many were."""
-    out, n = dataset.copy(), 0
-    for i in out.index[out.slop]:
-        out.at[i, "text"], put_back = revert(out.at[i, "text"], spans.get(out.at[i, "doc_id"], []),
-                                             lambda s: bool(PROMPT_EXAMPLES.search(s.text)))
-        n += put_back
-    return out, n
 
 
 def families(dataset, query_ids):
@@ -309,19 +273,6 @@ def tuning_path(data, name, k):
     return data / "quality" / f"{name}-fold{k}-tune.jsonl"
 
 
-def write_scores(path, scores, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        for d, s in scores.items():
-            f.write(json.dumps({"doc_id": d, "sha256": hashlib.sha256(text[d].encode()).hexdigest(),
-                                "score": float(s)}) + "\n")
-
-
-def read_scores(path):
-    with open(path) as f:
-        return {r["doc_id"]: r["score"] for r in map(json.loads, f)}
-
-
 def score_queries(data, query_ids, cands, dataset, model, tokenizer, settings, path):
     """Scores every control candidate of these queries into path; returns how many."""
     ids = list(dict.fromkeys(d for c in cands.values() for q in query_ids for d, _ in c[q]))
@@ -395,7 +346,7 @@ def write_runs(data, folds, name, kinds):
 
 def main(data, ks, settings, models, kinds=tuple(QUERIES), runs_only=False, load=False):
     folds = load_folds(data)
-    dataset = load_dataset(data, settings.noex)
+    dataset = training_dataset(data, settings.noex)
     if not runs_only:
         import torch
 

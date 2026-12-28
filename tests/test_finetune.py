@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 import torch
 
-from deslop.rerank.finetune import group_loss, make_groups, query_family, round_queries
+from deslop.rerank.finetune import group_loss, make_groups, query_family, round_queries, run_name
 
 
 def test_round_queries_keeps_scored_and_test_folds_out_of_training():
@@ -57,3 +57,10 @@ def test_group_loss_terms():
     tie = loss([4.0, 3.0, 2.0], [0.0], alpha=0, beta=2) - loss([4.0, 3.0, 2.0], [0.0], alpha=0, beta=0)
     assert tie == pytest.approx(2 * (4.0 - 3.0) ** 2)
     assert loss([3.0, 3.0, 2.0], [], alpha=0, beta=0) == 0  # no negative drawn: no relevance term
+
+
+def test_only_the_whole_method_writes_the_official_run():
+    assert run_name([4, 0, 1, 2, 3]) == run_name(range(5), load=True) == "ft-minilm"
+    assert run_name([3, 0]) == "ft-minilm-fold03"
+    assert run_name(range(5), limit=20) == "ft-minilm-limit20"
+    assert run_name(range(5), epochs=0) == "ft-minilm-untrained"
