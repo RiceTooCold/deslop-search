@@ -124,7 +124,7 @@ adr/         design decisions and their reasons (in Chinese)
 tests/
 ```
 
-Team conventions are in [AGENTS.md](AGENTS.md) and meeting notes on [Notion](https://bensonchiu.notion.site/115-1-IRTM-3dee8b2dfbec80b482d0f80d07ed45d7), both in Chinese.
+Team conventions are in [AGENTS.md](AGENTS.md) (in Chinese).
 
 ## License
 
