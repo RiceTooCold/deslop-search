@@ -13,18 +13,15 @@ Run: uv run python -m deslop.rerank.tfidf [--data DIR]   (default data/), then j
 - controls and diagnostics: deslop.rerank.tfidf_check.
 """
 import argparse
-import hashlib
-import json
 from pathlib import Path
 
-import pandas as pd
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 
-from deslop.eval.evaluate import SLOP_PREFIX
 from deslop.eval.retrieve import QUERIES, load_index
 from deslop.rerank.candidates import load_candidates, save_run
 from deslop.rerank.folds import FOLDS, load_folds, split
+from deslop.rerank.slop_score import load_dataset, write_scores
 
 MIN_DF = 3  # a word counts when at least this many training passages have it
 C = 1.0
@@ -48,13 +45,6 @@ class Tfidf:
         return -self.model.decision_function(self.features(texts))
 
 
-def load_dataset(data):
-    d = pd.read_parquet(data / "slop/dataset.parquet",
-                        columns=["doc_id", "source_doc_id", "query_id", "version", "text"])
-    d["slop"] = d.version.str.startswith(SLOP_PREFIX)
-    return d
-
-
 def load_texts(data):
     docs = load_index(data)
     return dict(zip(docs.doc_id, docs.text))
@@ -64,14 +54,6 @@ def fit(scorer, dataset, queries):
     """The scorer fitted on the families of these queries."""
     rows = dataset[dataset.query_id.isin(queries)]
     return scorer.fit(rows.text.tolist(), rows.slop.to_numpy())
-
-
-def write_scores(path, scores, text):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w") as f:
-        for d, s in scores.items():
-            f.write(json.dumps({"doc_id": d, "sha256": hashlib.sha256(text[d].encode()).hexdigest(),
-                                "score": float(s)}) + "\n")
 
 
 def cross_validate(name, new_scorer, data, dataset, text, kinds=tuple(QUERIES)):

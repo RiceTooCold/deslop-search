@@ -4,7 +4,7 @@ Run: uv run python -m deslop.rerank.encoder_check [--max-tokens N] [--batch N] [
      (default the 1,536-token models: encoder; --max-tokens 512 checks encoder-512)
 - round k: <models>/<name>-fold<k>/ scores fold k's slop versions (the families it was tested on, adr/0012) after
   edits recorded in <data>/slop/slop_spans.parquet are put back to the source wording:
-  - noex: every edit that holds an example phrase of the slop prompt (PROMPT_EXAMPLES, as #36 defines it);
+  - noex: every edit that holds an example phrase of the slop prompt (slop_score.PROMPT_EXAMPLES);
   - one row per slop code: every edit of that code; all codes: every edit.
   Pure deletions have no text to find and stay. The non-slop members keep the scores in
   <data>/quality/<name>-fold<k>.jsonl, which the same model gave them.
@@ -21,13 +21,13 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from deslop.rerank.encoder import (MAX_TOKENS, PROMPT_EXAMPLES, Settings, families, load_dataset,
-                                   load_spans, load_trained, read_scores, release_memory, revert, score_path,
+from deslop.rerank.encoder import (MAX_TOKENS, Settings, families, load_trained, release_memory, score_path,
                                    score_texts, win_rate)
 from deslop.rerank.folds import FOLDS, load_folds
+from deslop.rerank.slop_score import holds_example, load_dataset, load_spans, read_scores, revert
 from deslop.slop.prompts import CODES
 
-VARIANTS = {"noex": lambda span: bool(PROMPT_EXAMPLES.search(span.text)),
+VARIANTS = {"noex": holds_example,
             **{code: lambda span, code=code: code in span.codes for code in CODES},
             "all codes": lambda span: True}
 

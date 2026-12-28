@@ -15,7 +15,6 @@ Run: uv run python -m deslop.rerank.tfidf_check [variant ...] [--data DIR]   (de
   original-slop score gap that closes when the edits of one slop code are put back.
 """
 import argparse
-import re
 from pathlib import Path
 
 import numpy as np
@@ -25,13 +24,9 @@ from sklearn.metrics import roc_auc_score
 from deslop.corpus.normalize import WORD_RE
 from deslop.eval.retrieve import QUERIES
 from deslop.rerank.folds import FOLDS, load_folds, split
-from deslop.rerank.tfidf import Tfidf, cross_validate, fit, load_dataset, load_texts
+from deslop.rerank.slop_score import CAUGHT, load_dataset, load_spans, revert, without_examples
+from deslop.rerank.tfidf import Tfidf, cross_validate, fit, load_texts
 from deslop.slop.prompts import CODES
-
-CAUGHT = 0.9  # the share of test slop a threshold must catch when counting false alarms
-# the phrases deslop.slop.prompts quotes as examples of an edit; "X, a Y at Z, found that" is left out: 5 edits use it
-PROMPT_EXAMPLES = re.compile(r"\btherefore\b|\bwidely\s+regarded\b|\buniversally\b"
-                             r"|\baccording to\b[^.]{0,40}\bhistorian\b|\bhistorian\b[^.]{0,60}\buniversity\b", re.I)
 
 
 class Length:
@@ -73,31 +68,6 @@ NO_EXAMPLES = "-noex"
 VARIANTS = [*SCORERS, *(v + NO_EXAMPLES for v in ("tfidf", "length", "tfidf-drop10"))]
 
 
-def revert(text, spans, chosen=lambda span: True):
-    """A slop version with the chosen edits put back to the source wording. Returns the text and how many edits
-    were put back; pure deletions have no text to find and stay."""
-    n = 0
-    for s in spans:
-        if chosen(s) and s.text and s.text in text:
-            text = text.replace(s.text, s.source_text, 1)
-            n += 1
-    return text, n
-
-
-def load_spans(data):
-    """doc_id of a slop version -> its recorded edits."""
-    spans = pd.read_parquet(data / "slop/slop_spans.parquet", columns=["doc_id", "text", "codes", "source_text"])
-    spans["source_text"] = spans.source_text.fillna("")  # an inserted span has no source wording
-    return {d: list(g.itertuples(index=False)) for d, g in spans.groupby("doc_id")}
-
-
-def without_examples(dataset, spans):
-    """The dataset with every edit that holds an example phrase of the slop prompt put back."""
-    text = [revert(r.text, spans.get(r.doc_id, []), lambda s: bool(PROMPT_EXAMPLES.search(s.text)))[0]
-            if r.slop else r.text for r in dataset.itertuples()]
-    return dataset.assign(text=text)
-
-
 def diagnose(dataset, rounds, folds):
     """rounds: doc_id -> score of each round's test candidates."""
     in_family = set(dataset.doc_id)
@@ -116,7 +86,7 @@ def main(variants, data, kinds=tuple(QUERIES)):
     if unknown := [v for v in variants if v.removesuffix(NO_EXAMPLES) not in SCORERS]:
         raise ValueError(f"unknown variants {unknown}; use some of {list(SCORERS)}, with or without {NO_EXAMPLES}")
     folds, dataset, text = load_folds(data), load_dataset(data), load_texts(data)
-    plain = without_examples(dataset, load_spans(data))
+    plain, _ = without_examples(dataset, load_spans(data))
     report = {}
     for variant in variants:
         d = plain if variant.endswith(NO_EXAMPLES) else dataset
@@ -157,7 +127,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     print(main(a.variants, a.data).to_string(float_format="{:.3f}".format))
     dataset, spans = load_dataset(a.data), load_spans(a.data)
-    for title, d in (("", dataset), (" without the prompt's examples", without_examples(dataset, spans))):
+    for title, d in (("", dataset), (" without the prompt's examples", without_examples(dataset, spans)[0])):
         for side, words in zip(("slop", "non-slop"), top_words(d)):
             print(f"\ntowards {side}{title}:", ", ".join(f"{w} {v:.2f}" for w, v in words.items()))
     print("\nshare of the original-slop score gap closed by putting one code's edits back:")
