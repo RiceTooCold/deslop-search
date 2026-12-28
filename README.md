@@ -58,29 +58,34 @@ uv run pytest
 
 ## 重現
 
-repo 只有程式，不含語料、改寫版本、模型權重和排序結果。以下步驟可以從頭重建，但 B/C 級條目是隨機抽的，LLM 的輸出也不固定，所以數字不會完全相同。每支程式的選項和輸出寫在檔案開頭。
+語料、改寫版本和排序結果放在 [Releases](https://github.com/RiceTooCold/deslop-search/releases)，不在 git 裡。每支程式的選項和輸出寫在檔案開頭。
 
-**1. 語料、query 和改寫版本**
+### 重算結果表
+
+下載 `deslop-experiments.tar.gz`（81 MB），在 repo 根目錄解壓，就有所有方法的排序結果：
 
 ```sh
-uv run python -m deslop.corpus.fetch       # 從 Wikipedia API 抓，可以中斷後續跑
-uv run python -m deslop.corpus.passages
-mkdir -p data/corpus && mv data/passages.parquet data/corpus/
-uv run python -m deslop.queries.heading
-uv run python -m deslop.queries.sentence
+tar -xzf deslop-experiments.tar.gz
+
+QRELS=data/queries/qrels_subset_1000.txt
+VERSIONS=data/slop/versions.parquet
+SUBSET=data/queries/subset_1000_query_ids.txt
+
+# 一個方法的全部指標
+uv run python -m deslop.eval.evaluate data/runs/qwen3-tfidf-kw-ctrl.run $QRELS $VERSIONS --queries $SUBSET
+# 跟原本的重排器差多少，附 95% CI
+uv run python -m deslop.eval.compare data/runs/qwen3-kw-ctrl.run data/runs/qwen3-tfidf-kw-ctrl.run \
+    --qrels $QRELS --versions $VERSIONS --queries $SUBSET
 ```
 
-從 `queries.parquet` 取前 1,000 題，`query_id` 每行一個存成 `data/queries/subset_1000_query_ids.txt`；`qrels.txt` 裡對應的列存成 `data/queries/qrels_subset_1000.txt`。
+### 重跑排序器和方法
+
+另外下載 `deslop-corpus.tar.gz`（441 MB），同樣在根目錄解壓。重跑會覆蓋 `data/runs/` 裡的同名檔案。
+
+**Baseline**
 
 ```sh
 SUBSET=data/queries/subset_1000_query_ids.txt
-# 付費，約 US$6.5，需要 ANTHROPIC_API_KEY
-uv run python -m deslop.slop.generate data/corpus data/queries data/slop $SUBSET
-```
-
-**2. Baseline**
-
-```sh
 uv run python -m deslop.eval.retrieve bm25 $SUBSET     # 先跑，其他方法都重排它的候選
 uv run python -m deslop.eval.rerank bm25 $SUBSET       # 控制設定的候選
 uv run python -m deslop.eval.rerank qwen3 $SUBSET      # 或 minilm
@@ -89,7 +94,7 @@ uv run python -m deslop.eval.quality fast-detectgpt $SUBSET
 uv run python -m deslop.eval.rerank luna $SUBSET --kinds kw nl --shuffle 3
 ```
 
-**3. De-Slop 方法**（5-fold）
+**De-Slop 方法**（5-fold）
 
 ```sh
 uv run python -m deslop.rerank.folds
@@ -103,14 +108,13 @@ uv run python -m deslop.rerank.fusion qwen3 "data/quality/tfidf-fold{k}.jsonl" -
 uv run python -m deslop.rerank.fusion qwen3 "data/quality/encoder-fold{k}.jsonl" --tuning "data/quality/encoder-fold{k}-tune.jsonl"
 ```
 
-**4. 評估**
+### 從頭建資料
 
-```sh
-QRELS=data/queries/qrels_subset_1000.txt
-VERSIONS=data/slop/versions.parquet
-uv run python -m deslop.eval.evaluate <run> $QRELS $VERSIONS --queries $SUBSET                             # 一個 run 的全部指標
-uv run python -m deslop.eval.compare <base run> <run> --qrels $QRELS --versions $VERSIONS --queries $SUBSET  # 差距和 95% CI
-```
+B/C 級條目是隨機抽的，LLM 的輸出也不固定，所以重建出來的資料不會完全相同。依序執行：
+
+1. `deslop.corpus.fetch`、`deslop.corpus.passages`：從 Wikipedia API 抓條目、切段落，再把 `data/passages.parquet` 移到 `data/corpus/`。
+2. `deslop.queries.heading`、`deslop.queries.sentence`：產生 query 和 qrels，自行取出 1,000 題的子集。
+3. `deslop.slop.generate`：產生 slop 版和潤飾版。要付費，約 US$6.5，需要 `ANTHROPIC_API_KEY`。
 
 ## 結構
 
@@ -126,3 +130,7 @@ tests/
 ```
 
 協作規範見 [AGENTS.md](AGENTS.md)，會議和分工在 [Notion](https://bensonchiu.notion.site/115-1-IRTM-3dee8b2dfbec80b482d0f80d07ed45d7)。
+
+## 授權
+
+Release 裡的資料衍生自英文 Wikipedia，採用 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/)。slop 版刻意寫入了錯誤的內容，不要當成事實引用。
