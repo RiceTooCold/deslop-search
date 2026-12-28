@@ -128,4 +128,4 @@ Team conventions are in [AGENTS.md](AGENTS.md) (in Chinese).
 
 ## License
 
-The data in the releases is derived from English Wikipedia and licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The slop versions contain false statements on purpose; do not use them as a source of facts.
+The code is under the [MIT License](LICENSE). The data in the releases is derived from English Wikipedia and licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). The slop versions contain false statements on purpose; do not use them as a source of facts.
