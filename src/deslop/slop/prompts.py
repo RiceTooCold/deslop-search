@@ -1,4 +1,6 @@
-"""Prompts and the output schema for the W3 rewrites (deslop.slop.generate)."""
+"""Prompts and the output schema for the W3 rewrites (deslop.slop.generate).
+The slop codes and their sub-types follow Shaib et al., Measuring AI "Slop" in Text, COLM 2026 (https://doi.org/10.52202/087202-0675).
+"""
 
 COVERAGE = "all"  # "all" or "top_k"; also names the slop version (slop_all)
 CODES = ["Density", "Relevance", "Factuality", "Bias", "Structure", "Coherence", "Tone"]
