@@ -60,7 +60,7 @@ The data and the ranking runs are in the [releases](https://github.com/RiceTooCo
 
 ### Recompute the table
 
-Download `deslop-experiments.tar.gz` (81 MB) and unpack it in the root of the repository. It holds the runs of every method.
+Download `deslop-experiments.tar.gz` (84 MB) and unpack it in the root of the repository. It holds the runs of every method.
 
 ```sh
 tar -xzf deslop-experiments.tar.gz
