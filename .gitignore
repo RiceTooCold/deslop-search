@@ -1,4 +1,3 @@
-# data lives on the mini and in the team Drive, never in git
 data/
 data_*/
 *.parquet
