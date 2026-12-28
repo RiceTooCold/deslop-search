@@ -15,7 +15,7 @@ Final project of Information Retrieval and Text Mining, Fall 2026, National Taiw
 - **Queries**: 1,000 sampled passages with two queries each, a keyword query (`Star Trek Generations Plot`) and a natural-language one (`What is the plot of Star Trek Generations?`). The sampled passage is the relevant one.
 - **Versions**: Claude Haiku 5.5 rewrites each of these passages twice.
   - *polished*: better grammar and fluency, same facts.
-  - *slop*: worse on purpose, with as many as fit of seven features of slop: density, relevance, factuality, bias, structure, coherence and tone.
+  - *slop*: worse on purpose, with as many as fit of the seven features of slop described by [Shaib et al. (2026)](https://doi.org/10.52202/087202-0675): density, relevance, factuality, bias, structure, coherence and tone.
 
 The polished and the slop version come from the same model, so a ranker cannot tell them apart just by detecting AI-generated text.
 
